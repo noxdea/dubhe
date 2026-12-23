@@ -165,6 +165,56 @@ class ReadingTest < Minitest::Test
     assert_equal "[{broken", File.read("#{path}.bak")
   end
 
+  def test_docs_finds_files_below_unusual_roots
+    assert_equal 1, docs({"a.md" => "# A", ".git/b.md" => "x"}, directory: ".notes").refresh.length
+    assert_equal 1, docs({"a.md" => "# A"}, directory: "n [2026]").refresh.length
+  end
+
+  def test_docs_skips_links_out_of_the_root_and_removed_files
+    source = docs({"a.md" => "# A", "b.html" => "<title>Real &amp; T</title><p>x"})
+    begin
+      File.symlink(__FILE__, File.join(source.root, "z.md"))
+    rescue NotImplementedError, SystemCallError
+      nil
+    end
+    assert_equal ["A", "Real & T"], source.refresh.map(&:title)
+
+    File.delete(File.join(source.root, "a.md"))
+    assert_equal ["Real & T"], source.entries.map(&:title)
+  end
+
+  def test_docs_formats_markdown
+    source = docs({"a.md" => <<~MARKDOWN})
+      # Notes #
+      Some *soft* and **strong** `a < b` text.
+      ```
+      <code>
+      ```
+      - one
+        continued
+      - [two](https://example.test/a_(b)_c)
+
+      3. three
+      > quoted
+      ####### seven
+      <script>x</script> [bad](javascript:x) \\*plain\\*
+    MARKDOWN
+    html = source.fetch_body(source.refresh.first).content
+
+    ["<h1>Notes</h1><p>Some <em>soft</em> and <strong>strong</strong> <code>a &lt; b</code> text.</p>",
+      "<pre><code>&lt;code&gt;\n</code></pre>", "<ul><li>one continued</li><li><a href=\"https://example.test/a_(b)_c\"",
+      "<ol><li>three</li></ol><blockquote><p>quoted</p></blockquote>", "<p>####### seven &lt;script&gt;", "*plain*"]
+      .each { |expected| assert_includes html, expected }
+    refute_includes html, "javascript"
+    assert_includes Dubhe::Markdown.to_html("3. three"), %(<ol start="3">)
+  end
+
+  def test_docs_reads_markdown_that_is_not_utf8
+    source = docs({"a.md" => "# na\xEFve\n".b})
+
+    assert_equal "na\uFFFDve", source.refresh.first.title
+  end
+
   def test_fetch_stops_at_the_size_limit
     sent = 0
     url = serve do |client|
