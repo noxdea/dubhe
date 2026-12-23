@@ -89,6 +89,10 @@ feeds.prune(before: Time.now - 90 * 24 * 60 * 60)     # delete old read entries
 feeds.remove(blog.id, entries: true)                  # unsubscribe
 ```
 
+For a feed that carries only summaries, `feeds.fetch_article(entry)` loads the
+page that the entry links to, and stores the article on it as the body. It
+raises `Dubhe::Error` when the page has none.
+
 `prune` keeps starred entries, unread entries unless `unread: true`, and entries
 without a date. A pruned entry does not return while its feed still lists it.
 Call `store.compact!` now and then to shrink the index files.

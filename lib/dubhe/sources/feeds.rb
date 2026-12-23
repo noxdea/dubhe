@@ -109,11 +109,11 @@ module Dubhe
               entry = convert_entry(subscription, raw_entry)
               next if @store.deleted?(entry.id)
 
-              @raw_entries[entry.id] = raw_entry
+              @raw_entries[entry.id] = raw_entry unless article?(entry)
               entry
             end
             @store.save_entries(received)
-            received.each { |entry| @store.save_body(entry.id, fetch_body(entry)) }
+            received.each { |entry| @store.save_body(entry.id, fetch_body(entry)) if @raw_entries.key?(entry.id) }
             refreshed.concat(received.map { |entry| @store.entry(entry.id) })
             @last_errors.delete(subscription.id)
             # A title that a person or an OPML file chose stays.
@@ -169,6 +169,25 @@ module Dubhe
         end
       end
 
+      # Replaces the body with the article on the page that the entry links to, for feeds
+      # that carry only a summary. Later refreshes keep the article.
+      def fetch_article(entry)
+        response = download(entry.url)
+        type = response.headers["content-type"].to_s
+        raise Error, "not a web page: #{type}" unless type.empty? || type.match?(/html/i)
+
+        article = Jabbah::Extract.article(response.body)
+        raise Error, "no article found at #{entry.url}" unless article
+
+        base_url = response.uri || entry.url
+        result = @policy.apply(article[:content].to_html, base_url: base_url)
+        body = Body.new(kind: :html, content: result.html, base_url: base_url, attachments: fetch_body(entry).attachments,
+          headers: {"blocked_count" => result.blocked_count, "article" => true})
+        @raw_entries.delete(entry.id)
+        @store.save_body(entry.id, body)
+        body
+      end
+
       def supports?(capability)
         %i[refresh search unread].include?(capability)
       end
@@ -204,11 +223,15 @@ module Dubhe
         [subscription.id, subscription.url].include?(id_or_url.to_s)
       end
 
+      def article?(entry)
+        @store.body(entry.id)&.headers&.key?("article")
+      end
+
       def download(url, headers: {})
         response = @fetcher.get(url, headers: headers)
         return response if response.status == 304 || response.status.between?(200, 299)
 
-        raise Error, "feed returned HTTP #{response.status}"
+        raise Error, "server returned HTTP #{response.status}"
       end
 
       def read_feed(response, url)

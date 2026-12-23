@@ -4,6 +4,7 @@
 
 - Add `Feeds#subscribe`, which finds the feed behind a web page address and takes its title.
 - Add `Feeds#entries(subscription:)`, `Feeds#unread_counts`, and `Feeds#update` for titles and groups.
+- Add `Feeds#fetch_article`, which reads the full article for an entry of a feed that carries only summaries.
 - Add `Feeds#prune` and `Feeds#remove(id, entries: true)`, which delete stored entries, and
   `Store#delete_entries`.
 - Keep a subscription title that a person or an OPML file chose, instead of replacing it at each refresh.

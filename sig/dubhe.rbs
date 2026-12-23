@@ -48,6 +48,7 @@ module Dubhe
       def unread_counts: () -> Hash[String, Integer]
       def prune: (before: Time, ?unread: bool) -> Array[untyped]
       def fetch_body: (untyped entry) -> untyped
+      def fetch_article: (untyped entry) -> untyped
       def import_opml: (String bytes) -> Array[untyped]
       def export_opml: (?title: String) -> String
     end

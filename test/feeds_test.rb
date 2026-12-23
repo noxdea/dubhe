@@ -134,6 +134,27 @@ class FeedsTest < Minitest::Test
     assert_nil @store.entry(old.id)
   end
 
+  def test_an_article_replaces_the_summary_until_further_notice
+    link = "<link>https://a.test/one</link><enclosure url=\"https://a.test/a.mp3\" type=\"audio/mpeg\" length=\"3\"/></item>"
+    page = "<body><nav>Menu</nav><article><p onclick='x()'>#{"The whole article. " * 9}<img src='https://a.test/i.png'></p></article></body>"
+    source = feeds({"https://a.test/feed" => feed("A", "one" => NEW).sub("</item>", link), "https://a.test/one" => page, "https://a.test/empty" => "<p>Hi</p>"})
+    source.subscribe("https://a.test/feed")
+    entry = source.refresh.first
+    source.fetch_article(entry)
+    source.instance_variable_get(:@fetcher).then { |site| site.define_singleton_method(:get) { |url, **| super(url) } }
+    source.refresh(force: true)
+
+    [source, feeds({})].each do |current|
+      body = current.fetch_body(entry)
+      assert_includes body.content, "The whole article."
+      refute_match(/Menu|onclick| src=/, body.content)
+      assert_equal ["https://a.test/one", 1, ["https://a.test/a.mp3"]], [body.base_url, body.headers["blocked_count"], body.attachments.map(&:url)]
+    end
+    assert_raises(Dubhe::Error) { source.fetch_article(entry.with(url: "https://a.test/empty")) }
+    assert_raises(Dubhe::Error) { source.fetch_article(entry.with(url: nil)) }
+    assert_includes source.fetch_body(entry).content, "The whole article."
+  end
+
   def test_removing_a_feed_with_its_entries_lets_it_come_back
     source, a, = two_feeds
     source.remove(a.id, entries: true)
