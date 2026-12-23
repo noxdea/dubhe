@@ -29,7 +29,8 @@ JavaScript. The name comes from α Ursae Majoris and the Arabic *dubb*,
 
 - File-backed entry/state indexes and content bodies
 - Feed subscriptions with conditional HTTP requests and bounded redirects
-- OPML import/export and feed discovery
+- Subscribing from a feed or web page address, OPML import/export, and groups
+- Entries and unread counts per feed, and deletion of old read entries
 - Local document sources with root-confined path resolution
 - Mail sources backed by Ukdah, including CID image replacement
 - Reader history, search, read/star state, and plain-text rendering
@@ -68,14 +69,29 @@ Markdown tables and raw HTML inside Markdown are shown as plain text.
 
 ## Feeds and mail
 
-Add a feed URL supplied by your application, then refresh it:
+Subscribe to the address that a person typed, then refresh:
 
 ```ruby
 feeds = Dubhe::Sources::Feeds.new(store: store)
-feeds.add("https://your-feed.example/feed.xml")
+blog = feeds.subscribe("your-blog.example", group: "Friends")
 feeds.refresh
-feeds.entries.each { |entry| puts entry.title }
+feeds.entries(subscription: blog).each { |entry| puts entry.title }
 ```
+
+`subscribe` accepts a feed or a web page that links to one, and raises
+`Dubhe::Error` when it finds no feed. `feeds.add` stores a feed URL without
+fetching it.
+
+```ruby
+feeds.unread_counts                                   # => {blog.id => 12}
+feeds.update(blog.id, title: "Ada", group: nil)       # rename, leave the group
+feeds.prune(before: Time.now - 90 * 24 * 60 * 60)     # delete old read entries
+feeds.remove(blog.id, entries: true)                  # unsubscribe
+```
+
+`prune` keeps starred entries, unread entries unless `unread: true`, and entries
+without a date. A pruned entry does not return while its feed still lists it.
+Call `store.compact!` now and then to shrink the index files.
 
 `feeds.last_errors` records refresh failures per subscription. Feeds use
 ETag and Last-Modified for conditional requests; subscriptions can be
@@ -83,7 +99,9 @@ imported and exported as OPML. For local mail, use
 `Dubhe::Sources::Mail.new(path: "archive.mbox", store: store)`.
 
 `Dubhe::Reader` can combine these source objects, open an entry, navigate
-back/forward, search, and persist read or starred state.
+back/forward, search, and persist read or starred state. `reader.search` finds
+the entries that contain every word of a query, and quotation marks keep a
+phrase together.
 
 ```ruby
 body = reader.open(reader.entries.first)

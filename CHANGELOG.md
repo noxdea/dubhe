@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Add `Feeds#subscribe`, which finds the feed behind a web page address and takes its title.
+- Add `Feeds#entries(subscription:)`, `Feeds#unread_counts`, and `Feeds#update` for titles and groups.
+- Add `Feeds#prune` and `Feeds#remove(id, entries: true)`, which delete stored entries, and
+  `Store#delete_entries`.
+- Keep a subscription title that a person or an OPML file chose, instead of replacing it at each refresh.
+- Match every word of a search in any order, keep quoted phrases together, search tags, and ignore HTML markup.
+- List stored entries in less than half the time.
+- Return only the entries of an unchanged feed from `Feeds#refresh`, not those of all feeds.
 - Format Markdown lists, quotes, rules, emphasis, inline code, links, and images.
 - Add `links: true` to `Render.call`, which prints the address after each link, and render image descriptions and list numbers.
 - Set `parent_id` on mail replies whose parent is in the same mailbox.
