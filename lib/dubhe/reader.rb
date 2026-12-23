@@ -63,7 +63,7 @@ module Dubhe
     end
 
     def star(entry, starred: true)
-      @store.update_state(entry.id, state: starred ? :starred : :read)
+      @store.update_state(entry.id, starred: starred)
       entry
     end
 

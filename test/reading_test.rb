@@ -1,0 +1,128 @@
+# frozen_string_literal: true
+
+require_relative "test_helper"
+require "socket"
+
+class ReadingTest < Minitest::Test
+  def setup
+    @root = Dir.mktmpdir
+    @store = Dubhe::Store.new(root: File.join(@root, "store"))
+  end
+
+  def teardown
+    FileUtils.remove_entry(@root)
+  end
+
+  def entry(id = "id", **values)
+    Dubhe::Entry.new(**{id: id, source_id: "s", title: "T", author: nil, published_at: nil, updated_at: nil,
+      url: nil, summary: nil, tags: ["ruby"], state: :unread, parent_id: nil}, **values)
+  end
+
+  def body(content, kind: :html, **values)
+    Dubhe::Body.new(**{kind: kind, content: content, base_url: nil, attachments: [], headers: {}}, **values)
+  end
+
+  def rss(description, extra = "")
+    "<rss version=\"2.0\"><channel><title>Ex</title><item><guid>1</guid><title>One</title><link>/one</link>" \
+      "<description><![CDATA[#{description}]]></description>#{extra}</item></channel></rss>"
+  end
+
+  def feeds(content, **options)
+    source = Dubhe::Sources::Feeds.new(store: @store, fetcher: FakeFetcher.new(content, **options))
+    source.add("https://example.test/feed.xml")
+    source
+  end
+
+  def docs(files, directory: "notes")
+    root = File.join(@root, directory)
+    files.each do |name, content|
+      path = File.join(root, name)
+      FileUtils.mkdir_p(File.dirname(path))
+      File.binwrite(path, content)
+    end
+    Dubhe::Sources::Docs.new(root: root, store: @store)
+  end
+
+  def mail(content, name: "message.eml")
+    path = File.join(@root, name)
+    File.binwrite(path, content)
+    Dubhe::Sources::Mail.new(path: path, store: @store)
+  end
+
+  def render(html, **options)
+    Dubhe::Render.call(Jabbah.parse(html), **options)
+  end
+
+  # Serves one connection, then returns the address.
+  def serve(&block)
+    server = TCPServer.new("127.0.0.1", 0)
+    @thread = Thread.new do
+      client = server.accept
+      block.call(client)
+    rescue SystemCallError, IOError
+      nil
+    ensure
+      client&.close
+      server.close
+    end
+    "http://127.0.0.1:#{server.addr[1]}/"
+  end
+
+  def test_star_and_read_state_are_independent
+    @store.save_entry(entry)
+    reader = Dubhe::Reader.new(store: @store)
+
+    reader.star(entry)
+    assert_equal [true, :unread], [@store.entry("id").starred?, @store.entry("id").state]
+    reader.mark_read(entry)
+    assert_equal [true, true], [@store.entry("id").starred?, @store.entry("id").read?]
+    reader.star(entry, starred: false)
+    assert_equal [false, true], [@store.entry("id").starred?, @store.entry("id").read?]
+    assert_equal ["ruby"], @store.entry("id").tags
+  end
+
+  def test_store_reads_a_star_that_an_earlier_version_saved
+    @store.save_entry(entry)
+    @store.update_state("id", state: :starred)
+
+    assert_predicate @store.entry("id"), :starred?
+    Dubhe::Reader.new(store: @store).star(entry, starred: false)
+    refute_predicate @store.entry("id"), :starred?
+  end
+
+  def test_store_keeps_body_details_and_encoding
+    @store.save_body("id", body("古い"))
+    @store.save_body("id", body("日本", kind: :text, base_url: "https://example.test/", attachments: ["a.pdf"], headers: {"blocked_count" => 1}))
+    loaded = @store.body("id")
+
+    assert_equal [:text, "日本", "https://example.test/", ["a.pdf"], {"blocked_count" => 1}],
+      [loaded.kind, loaded.content, loaded.base_url, loaded.attachments, loaded.headers]
+  end
+
+  def test_store_does_not_append_an_unchanged_entry
+    3.times { @store.save_entry(entry) }
+    @store.save_entry(entry.with(title: "New"))
+
+    assert_equal 2, File.foreach(File.join(@store.root, "index", "entries.jsonl")).count
+    assert_equal "New", @store.entry("id").title
+  end
+
+  def test_store_survives_a_torn_line_and_sees_other_writers
+    @store.save_entry(entry("a"))
+    File.open(File.join(@store.root, "index", "entries.jsonl"), "ab") { |file| file.write('{"id":"torn') }
+    @store.save_entry(entry("b"))
+    other = Dubhe::Store.new(root: @store.root)
+    other.save_entry(entry("c"))
+    assert_equal %w[a b c], @store.entries.map(&:id)
+
+    other.compact!
+    @store.save_entry(entry("d"))
+    assert_equal %w[a b c d], other.entries.map(&:id)
+  end
+
+  def test_store_accepts_text_that_is_not_utf8
+    @store.save_entry(entry(title: "\xE6\x97\xA5\xFF".b))
+
+    assert_equal "日\uFFFD", @store.entry("id").title
+  end
+end
