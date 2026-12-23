@@ -126,6 +126,45 @@ class ReadingTest < Minitest::Test
     assert_equal "日\uFFFD", @store.entry("id").title
   end
 
+  def test_feed_refresh_returns_stored_state_and_clears_errors
+    source = feeds(rss("<p>x</p>"))
+    first = source.refresh(force: true).first
+    @store.update_state(first.id, state: :read)
+    assert_predicate source.refresh(force: true).first, :read?
+
+    fetcher = FakeFetcher.new(rss("x"), status: 500)
+    source = Dubhe::Sources::Feeds.new(store: @store, fetcher: fetcher)
+    source.refresh(force: true)
+    assert_equal 1, source.last_errors.length
+    fetcher.instance_variable_set(:@status, 200)
+    source.refresh(force: true)
+    assert_empty source.last_errors
+  end
+
+  def test_a_page_that_is_not_a_feed_is_a_failure
+    source = feeds("<html><body>Sign in</body></html>", headers: {"etag" => "v1"})
+    source.refresh(force: true)
+
+    assert_equal 1, source.last_errors.length
+    assert_equal [1, nil], [source.subscriptions.first.failures, source.subscriptions.first.etag]
+  end
+
+  def test_feed_enclosures_survive_a_restart
+    entry = feeds(rss("a", '<enclosure url="https://example.test/a.mp3" type="audio/mpeg" length="3"/>')).refresh(force: true).first
+    stored = Dubhe::Sources::Feeds.new(store: @store).fetch_body(entry)
+
+    assert_equal ["https://example.test/a.mp3"], stored.attachments.map(&:url)
+    assert_equal "https://example.test/one", stored.base_url
+  end
+
+  def test_an_unreadable_subscription_file_is_kept
+    path = File.join(@store.root, "sources.jsonc")
+    File.write(path, "[{broken")
+    Dubhe::Sources::Feeds.new(store: @store).add("https://example.test/")
+
+    assert_equal "[{broken", File.read("#{path}.bak")
+  end
+
   def test_fetch_stops_at_the_size_limit
     sent = 0
     url = serve do |client|

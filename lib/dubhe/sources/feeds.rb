@@ -67,11 +67,15 @@ module Dubhe
             response = @fetcher.get(subscription.url, headers: headers)
             if response.status == 304
               refreshed.concat(@store.entries(source_id: id).select { |entry| entry.updated_at && entry.updated_at >= now - subscription.interval })
+              @last_errors.delete(subscription.id)
               next schedule(subscription, now: now, failures: 0)
             end
             raise Error, "feed returned HTTP #{response.status}" unless response.status.between?(200, 299)
 
-            feed = Iklil.parse(response.body, base_url: subscription.url)
+            feed = Iklil.parse(response.body, base_url: response.uri || subscription.url)
+            problem = feed.diagnostics.find { |diagnostic| diagnostic.severity == :error } if feed.entries.empty?
+            raise Error, "feed could not be read: #{problem.message}" if problem
+
             entries = feed.entries.map do |raw_entry|
               entry = convert_entry(subscription, raw_entry)
               @raw_entries[entry.id] = raw_entry
@@ -81,7 +85,8 @@ module Dubhe
               @store.save_entry(entry)
               @store.save_body(entry.id, fetch_body(entry))
             end
-            refreshed.concat(entries)
+            refreshed.concat(entries.map { |entry| @store.entry(entry.id) })
+            @last_errors.delete(subscription.id)
             schedule(subscription, now: now, failures: 0, title: feed.title, site_url: feed.site_url,
               etag: response.headers["etag"], last_modified: response.headers["last-modified"])
           rescue StandardError => error
@@ -104,15 +109,13 @@ module Dubhe
         source = @raw_entries[entry.id]
         if source.nil?
           stored = @store.body(entry.id)
-          return stored if stored
+          return restore_enclosures(stored) if stored
           return Body.new(kind: :text, content: entry.summary.to_s, base_url: entry.url, attachments: [], headers: {})
         end
         content = source.content.to_s
         if source.html?
           result = @policy.apply(content, base_url: entry.url)
-          extracted = Jabbah::Extract.article(result.document)
-          content = extracted ? extracted[:content].to_html : result.html
-          Body.new(kind: :html, content: content, base_url: entry.url, attachments: source.enclosures, headers: {"blocked_count" => result.blocked_count})
+          Body.new(kind: :html, content: result.html, base_url: entry.url, attachments: source.enclosures, headers: {"blocked_count" => result.blocked_count})
         else
           Body.new(kind: :text, content: content, base_url: entry.url, attachments: source.enclosures, headers: {})
         end
@@ -123,7 +126,8 @@ module Dubhe
       end
 
       def import_opml(bytes)
-        Iklil.parse_opml(bytes).each { |subscription| add(subscription.xml_url, title: subscription.title, site_url: subscription.html_url) }
+        Iklil.parse_opml(bytes).each { |subscription| add(subscription.xml_url, title: subscription.title, site_url: subscription.html_url,
+          group: (subscription.group if subscription.respond_to?(:group))) }
       end
 
       def export_opml(title: "Dubhe subscriptions")
@@ -148,6 +152,13 @@ module Dubhe
 
       private
 
+      def restore_enclosures(body)
+        members = Iklil::Enclosure.members
+        body.with(attachments: body.attachments.map do |item|
+          item.is_a?(Hash) ? Iklil::Enclosure.new(**members.to_h { |name| [name, item[name.to_s]] }) : item
+        end)
+      end
+
       def normalize_subscription(value)
         return value if value.is_a?(Subscription)
 
@@ -166,7 +177,11 @@ module Dubhe
 
         records = JSON.parse(File.read(@subscriptions_path))
         records.is_a?(Array) ? records.select { |value| value.is_a?(Hash) } : []
-      rescue JSON::ParserError, SystemCallError
+      rescue JSON::ParserError
+        # The next change rewrites the file, so keep what could not be read.
+        FileUtils.cp(@subscriptions_path, "#{@subscriptions_path}.bak")
+        []
+      rescue SystemCallError
         []
       end
 
