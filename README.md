@@ -33,6 +33,7 @@ JavaScript. The name comes from α Ursae Majoris and the Arabic *dubb*,
 - Local document sources with root-confined path resolution
 - Mail sources backed by Ukdah, including CID image replacement
 - Reader history, search, read/star state, and plain-text rendering
+- Markdown headings, lists, quotes, fenced code, emphasis, links, and images
 
 ## Installation
 
@@ -63,6 +64,8 @@ reader.entries.each { |entry| puts entry.title }
 Create `notes/` and add a Markdown or HTML file before running the example.
 Without an explicit `root:`, the store uses the user's XDG data directory.
 
+Markdown tables and raw HTML inside Markdown are shown as plain text.
+
 ## Feeds and mail
 
 Add a feed URL supplied by your application, then refresh it:
@@ -81,6 +84,11 @@ imported and exported as OPML. For local mail, use
 
 `Dubhe::Reader` can combine these source objects, open an entry, navigate
 back/forward, search, and persist read or starred state.
+
+```ruby
+body = reader.open(reader.entries.first)
+puts Dubhe::Render.call(Jabbah.parse(body.content), links: true)
+```
 
 ## Safety and scope
 

@@ -24,7 +24,11 @@ module Dubhe
   end
 
   module Render
-    def self.call: (untyped node, ?theme: Hash[untyped, untyped]) -> String
+    def self.call: (untyped node, ?theme: Hash[untyped, untyped], ?links: bool) -> String
+  end
+
+  module Markdown
+    def self.to_html: (String text) -> String
   end
 
   class Reader
