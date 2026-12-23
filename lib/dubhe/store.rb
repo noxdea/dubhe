@@ -204,9 +204,14 @@ module Dubhe
     end
 
     def decode_time(value)
-      Time.parse(value.to_s) if value && !value.to_s.empty?
+      Time.iso8601(value) if value && !value.empty?
     rescue ArgumentError
-      nil
+      # Another writer may have used a different format, which is slower to read.
+      begin
+        Time.parse(value)
+      rescue ArgumentError
+        nil
+      end
     end
 
     def extension(kind)
