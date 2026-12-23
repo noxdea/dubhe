@@ -107,6 +107,18 @@ class ReadingTest < Minitest::Test
     assert_equal "New", @store.entry("id").title
   end
 
+  def test_store_saves_the_last_of_several_entries_with_one_id
+    index = File.join(@store.root, "index", "entries.jsonl")
+    @store.save_entry(entry("a", title: "old"))
+    @store.save_entries([entry("a", title: "new"), entry("b"), entry("a", title: "old")])
+    assert_equal "old", @store.entry("a").title
+    @store.save_entries([entry("a", title: "new"), entry("b")])
+
+    assert_equal %w[new T], Dubhe::Store.new(root: @store.root).entries.map(&:title)
+    assert_equal 3, File.foreach(index).count
+    assert_nil @store.entry("missing")
+  end
+
   def test_store_survives_a_torn_line_and_sees_other_writers
     @store.save_entry(entry("a"))
     File.open(File.join(@store.root, "index", "entries.jsonl"), "ab") { |file| file.write('{"id":"torn') }

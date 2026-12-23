@@ -22,12 +22,12 @@ module Dubhe
     end
 
     def save_entry(entry)
-      append("entries.jsonl", serialize_entry(entry))
+      save_entries([entry])
       entry
     end
 
     def save_entries(entries)
-      Array(entries).each { |entry| save_entry(entry) }
+      append("entries.jsonl", Array(entries).map { |entry| serialize_entry(entry) })
       entries
     end
 
@@ -41,16 +41,16 @@ module Dubhe
     end
 
     def entry(id)
-      record = latest("entries.jsonl")[id.to_s]
-      deserialize_entry(record, latest("state.jsonl")[id.to_s]) if record
+      record = latest_record("entries.jsonl", id)
+      deserialize_entry(record, latest_record("state.jsonl", id)) if record
     end
 
     def update_state(id, state: nil, starred: nil, tags: nil)
-      current = latest("state.jsonl")[id.to_s] || {}
+      current = latest_record("state.jsonl", id) || {}
       record = {"id" => id.to_s, "state" => (state || current["state"] || "unread").to_s,
         "starred" => starred.nil? ? current["starred"] : starred,
         "tags" => tags.nil? ? current["tags"] : tags}
-      append("state.jsonl", record)
+      append("state.jsonl", [record])
       record
     end
 
@@ -82,19 +82,26 @@ module Dubhe
 
     private
 
-    def append(name, record)
+    # Writes the last record of each id, unless it is stored already.
+    def append(name, records)
       @lock.synchronize do
         log = sync(name)
-        next if log[:records][record["id"].to_s] == normalize_record(record)
+        changed = records.to_h { |record| [record["id"].to_s, record] }
+          .reject { |id, record| log[:records][id] == normalize_record(record) }
+        next if changed.empty?
 
+        lines = changed.each_value.map { |record| JSON.generate(record) << "\n" }.join
         # A writer that stopped halfway leaves a line without an end.
-        line = "#{"\n" if log[:torn]}#{JSON.generate(record)}\n"
-        File.open(log_path(name), "ab") { |file| file.write(line) }
+        File.open(log_path(name), "ab") { |file| file.write("#{"\n" if log[:torn]}#{lines}") }
       end
     end
 
     def latest(name)
       @lock.synchronize { sync(name)[:records].dup }
+    end
+
+    def latest_record(name, id)
+      @lock.synchronize { sync(name)[:records][id.to_s] }
     end
 
     # Reads only what was appended since the last call, by this store or another process.

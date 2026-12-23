@@ -81,10 +81,8 @@ module Dubhe
               @raw_entries[entry.id] = raw_entry
               entry
             end
-            entries.each do |entry|
-              @store.save_entry(entry)
-              @store.save_body(entry.id, fetch_body(entry))
-            end
+            @store.save_entries(entries)
+            entries.each { |entry| @store.save_body(entry.id, fetch_body(entry)) }
             refreshed.concat(entries.map { |entry| @store.entry(entry.id) })
             @last_errors.delete(subscription.id)
             schedule(subscription, now: now, failures: 0, title: feed.title, site_url: feed.site_url,
