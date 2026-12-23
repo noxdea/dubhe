@@ -31,10 +31,11 @@ module Dubhe
       entries
     end
 
-    def entries(source_id: nil)
+    def entries(source_id: nil, prefix: nil)
       states = latest("state.jsonl")
       latest("entries.jsonl").filter_map do |id, record|
-        next if source_id && record["source_id"] != source_id
+        next if record.key?("deleted") || (source_id && record["source_id"] != source_id)
+        next if prefix && !id.start_with?(prefix)
 
         deserialize_entry(record, states[id])
       end
@@ -42,7 +43,18 @@ module Dubhe
 
     def entry(id)
       record = latest_record("entries.jsonl", id)
-      deserialize_entry(record, latest_record("state.jsonl", id)) if record
+      deserialize_entry(record, latest_record("state.jsonl", id)) if record && !record.key?("deleted")
+    end
+
+    # Deletes entries and their bodies. With remember: true, deleted? is then true for
+    # each id, so that a source can leave out what it would otherwise save again.
+    def delete_entries(ids, remember: false)
+      append("entries.jsonl", ids.map { |id| {"id" => id.to_s, "deleted" => remember} })
+      ids.each { |id| FileUtils.rm_f(["json", *BODY_KINDS].map { |kind| "#{body_path(id)}.#{kind}" }) }
+    end
+
+    def deleted?(id)
+      latest_record("entries.jsonl", id)&.fetch("deleted", false) || false
     end
 
     def update_state(id, state: nil, starred: nil, tags: nil)
@@ -75,7 +87,8 @@ module Dubhe
     end
 
     def compact!
-      rewrite("entries.jsonl", entries.map { |entry| serialize_entry(entry) })
+      remembered = latest("entries.jsonl").values.select { |record| record["deleted"] }
+      rewrite("entries.jsonl", entries.map { |entry| serialize_entry(entry) } + remembered)
       rewrite("state.jsonl", latest("state.jsonl").values)
       self
     end

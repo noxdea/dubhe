@@ -13,6 +13,8 @@ module Dubhe
     class Feeds
       include Source
 
+      MAX_DISCOVERED = 5
+
       attr_reader :last_errors
 
       def initialize(subscriptions: nil, store: Store.new, fetcher: Fetch::Client.new,
@@ -46,12 +48,43 @@ module Dubhe
         subscription
       end
 
-      def remove(id_or_url)
-        before = @subscriptions.length
-        @subscriptions.reject! { |subscription| subscription.id == id_or_url.to_s || subscription.url == id_or_url.to_s }
-        changed = before != @subscriptions.length
-        persist_subscriptions if changed
-        changed
+      # Adds the feed at an address that a person typed. The address of a web page
+      # stands for the first readable feed that the page links to.
+      def subscribe(address, group: nil)
+        url = address.to_s.strip.sub(%r{\Afeed:(?://)?(?=https?:)}i, "").sub(%r{\Afeed://}i, "https://")
+        url = "https://#{url}" unless url.match?(%r{\A[a-z][a-z0-9+.-]*://}i)
+        response = download(url)
+        url, feed = begin
+          [url, read_feed(response, url)]
+        rescue Error => error
+          discovered_feed(response, url) || raise(Error, "no feed found at #{url}: #{error.message}")
+        end
+        add(url, title: feed.title, site_url: feed.site_url, group: group)
+      end
+
+      # Changes the title or the group. A nil group takes the feed out of its group, and
+      # a nil title brings back the title of the feed at the next refresh.
+      def update(id_or_url, **changes)
+        unknown = changes.keys - %i[title group]
+        raise ArgumentError, "unknown keywords: #{unknown.join(", ")}" unless unknown.empty?
+
+        index = @subscriptions.index { |subscription| identified?(subscription, id_or_url) }
+        return unless index
+
+        changes = changes.merge(title: @subscriptions[index].url) if changes.key?(:title) && changes[:title].nil?
+        @subscriptions[index] = @subscriptions[index].with(**changes)
+        persist_subscriptions
+        @subscriptions[index]
+      end
+
+      # Stored entries stay unless entries: true.
+      def remove(id_or_url, entries: false)
+        removed, @subscriptions = @subscriptions.partition { |subscription| identified?(subscription, id_or_url) }
+        return false if removed.empty?
+
+        persist_subscriptions
+        removed.each { |subscription| delete_entries(self.entries(subscription: subscription), remember: false) } if entries
+        true
       end
 
       def subscriptions = @subscriptions.dup
@@ -64,28 +97,28 @@ module Dubhe
 
           begin
             headers = {"If-None-Match" => subscription.etag, "If-Modified-Since" => subscription.last_modified}
-            response = @fetcher.get(subscription.url, headers: headers)
+            response = download(subscription.url, headers: headers)
             if response.status == 304
-              refreshed.concat(@store.entries(source_id: id).select { |entry| entry.updated_at && entry.updated_at >= now - subscription.interval })
+              refreshed.concat(entries(subscription: subscription).select { |entry| entry.updated_at && entry.updated_at >= now - subscription.interval })
               @last_errors.delete(subscription.id)
               next schedule(subscription, now: now, failures: 0)
             end
-            raise Error, "feed returned HTTP #{response.status}" unless response.status.between?(200, 299)
 
-            feed = Iklil.parse(response.body, base_url: response.uri || subscription.url)
-            problem = feed.diagnostics.find { |diagnostic| diagnostic.severity == :error } if feed.entries.empty?
-            raise Error, "feed could not be read: #{problem.message}" if problem
-
-            entries = feed.entries.map do |raw_entry|
+            feed = read_feed(response, subscription.url)
+            received = feed.entries.filter_map do |raw_entry|
               entry = convert_entry(subscription, raw_entry)
+              next if @store.deleted?(entry.id)
+
               @raw_entries[entry.id] = raw_entry
               entry
             end
-            @store.save_entries(entries)
-            entries.each { |entry| @store.save_body(entry.id, fetch_body(entry)) }
-            refreshed.concat(entries.map { |entry| @store.entry(entry.id) })
+            @store.save_entries(received)
+            received.each { |entry| @store.save_body(entry.id, fetch_body(entry)) }
+            refreshed.concat(received.map { |entry| @store.entry(entry.id) })
             @last_errors.delete(subscription.id)
-            schedule(subscription, now: now, failures: 0, title: feed.title, site_url: feed.site_url,
+            # A title that a person or an OPML file chose stays.
+            title = subscription.title == subscription.url ? feed.title : subscription.title
+            schedule(subscription, now: now, failures: 0, title: title, site_url: feed.site_url,
               etag: response.headers["etag"], last_modified: response.headers["last-modified"])
           rescue StandardError => error
             @last_errors[subscription.id] = error
@@ -96,11 +129,28 @@ module Dubhe
         refreshed
       end
 
-      def entries(filter: nil)
-        result = @store.entries(source_id: id)
+      def entries(filter: nil, subscription: nil)
+        prefix = "#{subscription.respond_to?(:id) ? subscription.id : subscription}:" if subscription
+        result = @store.entries(source_id: id, prefix: prefix)
         return result unless filter
 
         result.select { |entry| filter.call(entry) }
+      end
+
+      # The number of unread entries for each subscription id that has any.
+      def unread_counts
+        entries.reject(&:read?).map { |entry| entry.id[/\A[^:]+/] }.tally
+      end
+
+      # Deletes read entries dated before a time, and returns them. Starred entries and
+      # entries without a date stay. A deleted entry does not return while its feed
+      # still lists it.
+      def prune(before:, unread: false)
+        old = entries.select do |entry|
+          date = entry.updated_at || entry.published_at
+          date && date < before && !entry.starred? && (unread || entry.read?)
+        end
+        delete_entries(old, remember: true)
       end
 
       def fetch_body(entry)
@@ -149,6 +199,42 @@ module Dubhe
       end
 
       private
+
+      def identified?(subscription, id_or_url)
+        [subscription.id, subscription.url].include?(id_or_url.to_s)
+      end
+
+      def download(url, headers: {})
+        response = @fetcher.get(url, headers: headers)
+        return response if response.status == 304 || response.status.between?(200, 299)
+
+        raise Error, "feed returned HTTP #{response.status}"
+      end
+
+      def read_feed(response, url)
+        feed = Iklil.parse(response.body, base_url: response.uri || url)
+        problem = feed.diagnostics.find { |diagnostic| diagnostic.severity == :error } if feed.entries.empty?
+        raise Error, "feed could not be read: #{problem.message}" if problem
+
+        feed
+      end
+
+      # Pages also announce JSON that is not a feed, so each candidate is read.
+      def discovered_feed(page, url)
+        self.class.discover(page.body, base_url: page.uri || url).first(MAX_DISCOVERED).each do |candidate|
+          return [candidate, read_feed(download(candidate), candidate)]
+        rescue Error
+          next
+        end
+        nil
+      end
+
+      def delete_entries(entries, remember:)
+        ids = entries.map(&:id)
+        @store.delete_entries(ids, remember: remember)
+        ids.each { |entry_id| @raw_entries.delete(entry_id) }
+        entries
+      end
 
       def restore_enclosures(body)
         members = Iklil::Enclosure.members

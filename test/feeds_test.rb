@@ -1,0 +1,146 @@
+# frozen_string_literal: true
+
+require_relative "test_helper"
+
+class FeedsTest < Minitest::Test
+  # Serves the pages of a site; anything else is a 404.
+  class Site
+    attr_reader :requests
+
+    def initialize(pages)
+      @pages = pages
+      @requests = []
+    end
+
+    def get(url, headers: {})
+      @requests << url
+      return FakeFetcher::Response.new(status: 304, headers: {}, body: "", uri: url) if headers["If-None-Match"]
+
+      body = @pages[url]
+      FakeFetcher::Response.new(status: body ? 200 : 404, headers: {"etag" => "v1"}, body: body.to_s, uri: url)
+    end
+  end
+
+  OLD = Time.utc(2026, 1, 1)
+  NEW = Time.utc(2026, 9, 1)
+
+  def setup
+    @root = Dir.mktmpdir
+    @store = Dubhe::Store.new(root: @root)
+  end
+
+  def teardown
+    FileUtils.remove_entry(@root)
+  end
+
+  def feed(title, entries)
+    items = entries.map do |name, date|
+      "<item><guid>#{name}</guid><title>#{name}</title><pubDate>#{date.rfc2822}</pubDate>" \
+        "<lastBuildDate>#{date.rfc2822}</lastBuildDate><description>body of #{name}</description></item>"
+    end
+    "<rss version=\"2.0\"><channel><title>#{title}</title><link>https://#{title.downcase}.test/</link>#{items.join}</channel></rss>"
+  end
+
+  def feeds(pages, now: NEW)
+    Dubhe::Sources::Feeds.new(store: @store, fetcher: Site.new(pages), clock: -> { now })
+  end
+
+  def two_feeds
+    source = feeds({"https://a.test/feed" => feed("A", "old" => OLD, "new" => NEW), "https://b.test/feed" => feed("B", "other" => NEW)})
+    a = source.subscribe("https://a.test/feed")
+    b = source.subscribe("https://b.test/feed")
+    source.refresh
+    [source, a, b]
+  end
+
+  def test_subscribe_finds_the_feed_of_a_web_page
+    page = <<~HTML
+      <link rel="alternate" type="application/json" href="/wp-json/wp/v2/pages/1">
+      <link rel="alternate" type="application/rss+xml" href="/gone.xml">
+      <link rel="alternate" type="application/rss+xml" href="/feed.xml">
+    HTML
+    source = feeds({"https://a.test" => page, "https://a.test/wp-json/wp/v2/pages/1" => "{\"id\":1}",
+      "https://a.test/feed.xml" => feed("A", "one" => NEW)})
+    subscription = source.subscribe(" a.test ", group: "News")
+
+    assert_equal ["https://a.test/feed.xml", "A", "https://a.test/", "News"],
+      [subscription.url, subscription.title, subscription.site_url, subscription.group]
+    assert_equal ["one"], source.refresh.map(&:title)
+    assert_equal subscription.id, source.subscribe("feed://a.test/feed.xml").id
+    assert_equal 1, source.subscriptions.length
+  end
+
+  def test_subscribe_reports_an_address_without_a_feed
+    source = feeds({"https://a.test" => "<p>Hello</p>"})
+
+    assert_includes assert_raises(Dubhe::Error) { source.subscribe("a.test") }.message, "no feed found"
+    assert_raises(Dubhe::Error) { source.subscribe("https://missing.test") }
+    assert_empty source.subscriptions
+  end
+
+  def test_subscribe_tries_a_bounded_number_of_links
+    links = (1..50).map { |number| "<link rel=alternate type=application/rss+xml href=/#{number}>" }.join
+    source = feeds({"https://a.test" => links})
+
+    assert_raises(Dubhe::Error) { source.subscribe("a.test") }
+    assert_equal 6, source.instance_variable_get(:@fetcher).requests.length
+  end
+
+  def test_entries_and_unread_counts_of_one_subscription
+    source, a, b = two_feeds
+    @store.update_state(source.entries(subscription: a).first.id, state: :read)
+
+    assert_equal %w[old new], source.entries(subscription: a).map(&:title)
+    assert_equal %w[other], source.entries(subscription: b.id).map(&:title)
+    assert_equal({a.id => 1, b.id => 1}, source.unread_counts)
+  end
+
+  def test_an_unchanged_feed_returns_only_its_own_entries
+    source, = two_feeds
+
+    assert_equal %w[new other], source.refresh(force: true).map(&:title).sort
+  end
+
+  def test_a_chosen_title_and_group_survive_a_refresh
+    source, a, = two_feeds
+    source.update(a.id, title: "Mine", group: "News")
+    source.instance_variable_get(:@fetcher).then { |site| site.define_singleton_method(:get) { |url, **| super(url) } }
+    source.refresh(force: true)
+
+    assert_equal [["Mine", "News"], ["B", nil]], feeds({}).subscriptions.map { |value| [value.title, value.group] }
+    source.update(a.id, title: nil)
+    source.refresh(force: true)
+    assert_equal "A", source.subscriptions.first.title
+    assert_nil source.update("unknown", title: "x")
+    assert_raises(ArgumentError) { source.update(a.id, url: "https://c.test/") }
+  end
+
+  def test_prune_deletes_old_read_entries_for_good
+    source, a, = two_feeds
+    old = source.entries(subscription: a).find { |entry| entry.title == "old" }
+    assert_empty source.prune(before: NEW)
+
+    @store.update_state(old.id, state: :read, starred: true)
+    assert_empty source.prune(before: NEW)
+
+    @store.update_state(old.id, starred: false)
+    assert_equal ["old"], source.prune(before: NEW).map(&:title)
+    assert_nil @store.body(old.id)
+    source.instance_variable_get(:@fetcher).then { |site| site.define_singleton_method(:get) { |url, **| super(url) } }
+    assert_equal %w[new other], source.refresh(force: true).map(&:title)
+    @store.compact!
+    assert_equal %w[new other], feeds({}).entries.map(&:title)
+    assert @store.deleted?(old.id)
+    assert_nil @store.entry(old.id)
+  end
+
+  def test_removing_a_feed_with_its_entries_lets_it_come_back
+    source, a, = two_feeds
+    source.remove(a.id, entries: true)
+    assert_equal %w[other], source.entries.map(&:title)
+
+    source.subscribe("https://a.test/feed")
+    source.refresh
+    assert_equal %w[new old other], source.entries.map(&:title).sort
+  end
+end

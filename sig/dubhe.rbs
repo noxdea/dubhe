@@ -7,8 +7,10 @@ module Dubhe
   class Store
     def initialize: (?root: String?) -> void
     def save_entry: (untyped entry) -> untyped
-    def entries: (?source_id: String?) -> Array[untyped]
+    def entries: (?source_id: String?, ?prefix: String?) -> Array[untyped]
     def entry: (String id) -> untyped
+    def delete_entries: (Array[String] ids, ?remember: bool) -> void
+    def deleted?: (String id) -> bool
     def update_state: (String id, ?state: Symbol?, ?starred: bool?, ?tags: Array[String]?) -> Hash[String, untyped]
     def save_body: (String id, untyped body) -> String
     def body: (String id) -> untyped
@@ -29,6 +31,26 @@ module Dubhe
 
   module Markdown
     def self.to_html: (String text) -> String
+  end
+
+  module Sources
+    class Feeds
+      attr_reader last_errors: Hash[String, StandardError]
+      def initialize: (?subscriptions: Array[untyped]?, ?store: Store, ?fetcher: untyped, ?policy: Policy, ?interval: Integer, ?clock: ^() -> Time) -> void
+      def self.discover: (untyped html, ?base_url: String?) -> Array[String]
+      def subscribe: (String address, ?group: String?) -> untyped
+      def add: (String url, ?title: String?, ?site_url: String?, ?group: String?) -> untyped
+      def update: (String id_or_url, ?title: String?, ?group: String?) -> untyped
+      def remove: (String id_or_url, ?entries: bool) -> bool
+      def subscriptions: () -> Array[untyped]
+      def refresh: (?force: bool) -> Array[untyped]
+      def entries: (?filter: Proc?, ?subscription: untyped) -> Array[untyped]
+      def unread_counts: () -> Hash[String, Integer]
+      def prune: (before: Time, ?unread: bool) -> Array[untyped]
+      def fetch_body: (untyped entry) -> untyped
+      def import_opml: (String bytes) -> Array[untyped]
+      def export_opml: (?title: String) -> String
+    end
   end
 
   class Reader
