@@ -249,6 +249,21 @@ class ReadingTest < Minitest::Test
     assert_equal 1, Dubhe::Reader.new(sources: [source], store: @store).search("本文").length
   end
 
+  def test_renderer_separates_text_from_markup
+    assert_equal "&lt;b&gt;", render("<p>&amp;lt;b&amp;gt;</p>")
+    assert_equal "a b\n\n• x\n\n3. n\n4. m\n[Pic]",
+      render("<html><head><title>T</title></head><body><p>a\n   b</p>\n <ul>\n <li>x</li>\n </ul>" \
+        "<ol start='3'><li>n</li><li>m</li></ol><img src='x' alt='Pic'></body></html>")
+    assert_equal "| a b | c |", render("<table><tr><td>a\n b</td><td>c</td></tr></table>")
+  end
+
+  def test_renderer_shows_link_addresses_on_request
+    html = '<a href="https://example.test/">Site</a> <a href="#top">Top</a>'
+
+    assert_equal "Site Top", render(html)
+    assert_equal "Site <https://example.test/> Top", render(html, links: true)
+  end
+
   def test_fetch_stops_at_the_size_limit
     sent = 0
     url = serve do |client|

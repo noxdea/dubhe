@@ -1,7 +1,5 @@
 # frozen_string_literal: true
 
-require "cgi/escape"
-
 module Dubhe
   module Render
     # EXTRACTION CANDIDATE: document renderer
@@ -12,39 +10,74 @@ module Dubhe
       "blockquote" => :quote, "pre" => :code_block, "hr" => :rule,
       "br" => :break, "table" => :table, "figure" => :figure
     }.freeze
-    BLOCKS = (HANDLERS.keys + %w[div section article main header footer ul ol dl dt dd figcaption]).freeze
+    BLOCKS = (HANDLERS.keys + %w[html body div section article main header footer ul ol dl dt dd figcaption]).freeze
+    IGNORED = %w[head title script style iframe object embed form].freeze
 
     module_function
 
-    def call(node, theme: {})
-      root = node.respond_to?(:root) ? node.root : node
-      render_node(root, theme).strip
+    # With links: true, the address follows the text of each link.
+    def call(node, theme: {}, links: false)
+      roots = node.respond_to?(:root) ? node.children : [node]
+      roots.map { |root| render_node(root, theme, links: links) }.join.gsub(/[ \t]+$/, "").gsub(/\n{3,}/, "\n\n").strip
     end
 
-    def render_node(node, theme)
-      return CGI.unescapeHTML(node.data.to_s) if node.text?
+    def render_node(node, theme, links: false)
+      return node.data.to_s.gsub(/[ \t\r\n\f]+/, " ") if node.text?
       return "" unless node.element?
-      return "" if %w[script style iframe object embed form].include?(node.name)
+      return "" if IGNORED.include?(node.name)
+      return node["alt"].to_s.strip.then { |alt| alt.empty? ? "" : "[#{alt}]" } if node.name == "img"
 
-      content = node.children.map { |child| render_node(child, theme) }.join
+      content = render_children(node, theme, links)
       case HANDLERS[node.name]
       when :heading then "\n#{content.strip}\n"
       when :paragraph then "\n#{content.strip}\n"
-      when :list_item then "\n• #{content.strip}"
-      when :quote then "\n#{content.lines.map { |line| "> #{line}" }.join}"
-      when :code_block then "\n```\n#{node.text}\n```\n"
+      when :list_item then "\n#{list_marker(node)} #{content.strip.gsub("\n", "\n  ")}"
+      when :quote then "\n#{content.strip.lines.map { |line| "> #{line}" }.join}\n"
+      when :code_block then "\n```\n#{node.text.delete_suffix("\n")}\n```\n"
       when :rule then "\n────────\n"
       when :break then "\n"
       when :table then "\n#{render_table(node)}\n"
       when :figure then "\n#{content.strip}\n"
       else
-        BLOCKS.include?(node.name) ? "\n#{content}\n" : content
+        return "\n#{content}\n" if BLOCKS.include?(node.name)
+
+        links && node.name == "a" ? render_link(node, content) : content
       end
+    end
+
+    # Whitespace beside a block is markup layout, not text.
+    def render_children(node, theme, links)
+      children = node.children
+      children.each_with_index.map do |child, index|
+        if child.text? && child.data.to_s.strip.empty?
+          beside = [index.zero? ? nil : children[index - 1], children[index + 1]]
+          next "" if beside.any? { |sibling| sibling.nil? || block?(sibling) } && BLOCKS.include?(node.name)
+        end
+        text = render_node(child, theme, links: links)
+        child.text? && index.positive? && block?(children[index - 1]) ? text.lstrip : text
+      end.join
+    end
+
+    def block?(node)
+      node.element? && BLOCKS.include?(node.name)
+    end
+
+    def list_marker(node)
+      list = node.parent
+      return "•" unless list && list.name == "ol"
+
+      position = list.children.select { |child| child.element? && child.name == "li" }.index { |item| item.equal?(node) }
+      "#{(list["start"] || 1).to_i + position}."
+    end
+
+    def render_link(node, content)
+      href = node["href"].to_s
+      href.empty? || href.start_with?("#") || content.strip == href ? content : "#{content} <#{href}>"
     end
 
     def render_table(node)
       rows = node.search("tr").map do |row|
-        row.children.select { |child| child.element? && %w[td th].include?(child.name) }.map { |cell| cell.text.strip }
+        row.children.select { |child| child.element? && %w[td th].include?(child.name) }.map { |cell| cell.text.split.join(" ") }
       end
       return "" if rows.empty?
 
