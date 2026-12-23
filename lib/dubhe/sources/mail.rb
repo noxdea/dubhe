@@ -9,6 +9,8 @@ module Dubhe
     class Mail
       include Source
 
+      MAX_INLINE_BYTES = 32 * 1024 * 1024
+
       def initialize(path:, store: Store.new, policy: Policy.new(profile: :mail))
         @path = File.expand_path(path.to_s)
         @store = store
@@ -21,21 +23,24 @@ module Dubhe
       def icon = "mail"
 
       def refresh
-        messages = if File.extname(@path).downcase == ".mbox"
-                     Ukdah::Mbox.each(File.binread(@path)).to_a
+        data = File.binread(@path)
+        messages = if File.extname(@path).downcase == ".mbox" || data.start_with?("From ")
+                     Ukdah::Mbox.each(data).to_a
                    else
-                     [Ukdah::Message.parse(File.binread(@path))]
+                     [Ukdah::Message.parse(data)]
                    end
+        known = messages.filter_map(&:message_id).to_h { |message_id| [message_id, true] }
         entries = messages.map do |message|
           message_id = message.message_id || Digest::SHA256.hexdigest(message.raw.to_s)
+          parent = (message.references.reverse + message.in_reply_to).find { |value| known[value] && value != message_id }
           entry = Entry.new(id: "#{id}:#{message_id}", source_id: id, title: message.subject.to_s,
             author: message.from.map { |address| address.respond_to?(:email) ? address.email : address.to_s }.join(", "),
             published_at: message.date, updated_at: message.date, url: nil, summary: message.header("x-snippet"),
-            tags: [], state: :unread, parent_id: nil)
+            tags: [], state: :unread, parent_id: parent && "#{id}:#{parent}")
           @messages[entry.id] = message
           @store.save_entry(entry)
           @store.save_body(entry.id, fetch_body(entry))
-          entry
+          @store.entry(entry.id)
         end
         entries
       end
@@ -51,27 +56,36 @@ module Dubhe
         return @store.body(entry.id) unless message
 
         if (part = message.html_part)
-          html = message.decoded(part)
-          message.inline_parts.each do |content_id, inline_part|
-            next if content_id.start_with?("<")
-
-            mime = inline_part.content_type.to_s
-            data = Base64.strict_encode64(inline_part.body.to_s)
-            html = html.gsub("cid:#{content_id}", "data:#{mime};base64,#{data}")
-          end
-          result = @policy.apply(html)
+          result = @policy.apply(embed_inline_parts(message.decoded(part), message.inline_parts))
           Body.new(kind: :html, content: result.html, base_url: nil,
             attachments: message.attachments.map(&:filename).compact, headers: {"blocked_count" => result.blocked_count})
         elsif (part = message.text_part)
           Body.new(kind: :text, content: message.decoded(part), base_url: nil,
             attachments: message.attachments.map(&:filename).compact, headers: {})
         else
-          Body.new(kind: :text, content: "", base_url: nil, attachments: [], headers: {})
+          Body.new(kind: :text, content: "", base_url: nil,
+            attachments: message.attachments.map(&:filename).compact, headers: {})
         end
       end
 
       def supports?(capability)
         %i[refresh search unread].include?(capability)
+      end
+
+      private
+
+      def embed_inline_parts(html, parts)
+        # One part can be referenced many times, so the embedded size needs its own limit.
+        remaining = MAX_INLINE_BYTES
+        html.gsub(/\bcid:([^"'\s<>)]+)/i) do |reference|
+          part = parts[Regexp.last_match(1).downcase] || parts[URI.decode_uri_component(Regexp.last_match(1)).downcase]
+          next reference unless part && part.body.to_s.bytesize <= remaining
+
+          remaining -= part.body.to_s.bytesize
+          "data:#{part.content_type};base64,#{Base64.strict_encode64(part.body.to_s)}"
+        rescue ArgumentError
+          reference
+        end
       end
     end
   end

@@ -215,6 +215,40 @@ class ReadingTest < Minitest::Test
     assert_equal "na\uFFFDve", source.refresh.first.title
   end
 
+  def test_mail_embeds_inline_images_by_exact_identifier
+    source = mail("Content-Type: multipart/related; boundary=b\n\n--b\nContent-Type: text/html\n\n" \
+      "<img src='cid:Logo@X'><img src='cid:logo@xy'>\n--b\nContent-Type: image/png\nContent-ID: <Logo@X>\n" \
+      "Content-Transfer-Encoding: base64\n\niVBORw0KGgo=\n--b--\n")
+    html = source.fetch_body(source.refresh.first).content
+
+    assert_includes html, "data:image/png;base64,iVBORw0KGgo=\""
+    assert_includes html, "cid:logo@xy"
+  end
+
+  def test_mail_reads_a_spool_and_links_replies
+    entries = mail(<<~MBOX, name: "INBOX").refresh
+      From a@example.test Mon Jan  1 00:00:00 2024
+      Message-ID: <1@example.test>
+
+      x
+
+      From a@example.test Mon Jan  1 00:00:00 2024
+      Message-ID: <2@example.test>
+      References: <0@example.test> <1@example.test>
+
+      y
+    MBOX
+
+    assert_equal [nil, entries.first.id], entries.map(&:parent_id)
+  end
+
+  def test_search_matches_japanese_text
+    source = mail("Subject: x\nContent-Type: text/plain; charset=utf-8\n\n本文です")
+    source.refresh
+
+    assert_equal 1, Dubhe::Reader.new(sources: [source], store: @store).search("本文").length
+  end
+
   def test_fetch_stops_at_the_size_limit
     sent = 0
     url = serve do |client|
