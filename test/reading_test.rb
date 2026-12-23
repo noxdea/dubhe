@@ -261,6 +261,18 @@ class ReadingTest < Minitest::Test
     assert_equal 1, Dubhe::Reader.new(sources: [source], store: @store).search("本文").length
   end
 
+  def test_search_matches_words_and_not_markup
+    source = docs({})
+    @store.save_entry(entry(source_id: source.id, title: "Ruby news", summary: "<p class=\"lead\">In short</p>", tags: ["release"]))
+    @store.save_body("id", body("<p>Per<b>form</b>ance &amp;\nspeed</p><p>Done</p>"))
+    source.define_singleton_method(:entries) { |**| @store.entries }
+    reader = Dubhe::Reader.new(sources: [source], store: @store)
+    found = ->(query) { reader.search(query).length == 1 }
+
+    ["performance ruby", "RELEASE", "\"performance & speed\"", "short done", ""].each { |query| assert found.(query), query }
+    ["lead", "class", "speeddone", "\"speed performance\"", "ruby missing"].each { |query| refute found.(query), query }
+  end
+
   def test_renderer_separates_text_from_markup
     assert_equal "&lt;b&gt;", render("<p>&amp;lt;b&amp;gt;</p>")
     assert_equal "a b\n\n• x\n\n3. n\n4. m\n[Pic]",

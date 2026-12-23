@@ -1,7 +1,12 @@
 # frozen_string_literal: true
 
+require "cgi/escape"
+
 module Dubhe
   class Reader
+    INLINE_ELEMENTS = %w[a abbr b cite code del em i ins kbd mark q s small span strong sub sup u wbr].freeze
+    private_constant :INLINE_ELEMENTS
+
     attr_reader :sources, :current_entry
 
     def initialize(sources: [], store: Store.new)
@@ -67,15 +72,29 @@ module Dubhe
       entry
     end
 
+    # Finds entries that contain every word, in any order. Quotation marks keep words together.
     def search(query, source_id: nil)
-      needle = query.to_s.downcase
+      words = query.to_s.downcase.scan(/"([^"]+)"|([^\s"]+)/).map { |phrase, word| (phrase || word).split.join(" ") }
       entries(source_id: source_id).select do |entry|
-        body = @store.body(entry.id)&.content.to_s
-        [entry.title, entry.author, entry.summary, body].compact.join(" ").downcase.include?(needle)
+        fields = normalize([entry.title, entry.author, *entry.tags, plain_text(entry.summary)].join(" "))
+        missing = words.reject { |word| fields.include?(word) }
+        next true if missing.empty?
+
+        body = @store.body(entry.id) or next
+        text = normalize(body.kind == :html ? plain_text(body.content) : body.content)
+        missing.all? { |word| text.include?(word) }
       end
     end
 
     private
+
+    def normalize(text)
+      text.downcase.gsub(/[[:space:]]+/, " ")
+    end
+
+    def plain_text(html)
+      CGI.unescapeHTML(html.to_s.gsub(%r{</?([a-z][a-z0-9]*)[^>]*>}i) { INLINE_ELEMENTS.include?(Regexp.last_match(1).downcase) ? "" : " " })
+    end
 
     def body_for(entry)
       source = @sources.find { |candidate| candidate.id == entry.source_id }
