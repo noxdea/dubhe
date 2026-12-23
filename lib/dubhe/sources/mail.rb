@@ -60,7 +60,8 @@ module Dubhe
           Body.new(kind: :html, content: result.html, base_url: nil,
             attachments: message.attachments.map(&:filename).compact, headers: {"blocked_count" => result.blocked_count})
         elsif (part = message.text_part)
-          Body.new(kind: :text, content: message.decoded(part), base_url: nil,
+          # Ukdah 0.1 has no Message#text, and then keeps the line breaks of format=flowed.
+          Body.new(kind: :text, content: message.respond_to?(:text) ? message.text : message.decoded(part), base_url: nil,
             attachments: message.attachments.map(&:filename).compact, headers: {})
         else
           Body.new(kind: :text, content: "", base_url: nil,
