@@ -125,4 +125,25 @@ class ReadingTest < Minitest::Test
 
     assert_equal "日\uFFFD", @store.entry("id").title
   end
+
+  def test_fetch_stops_at_the_size_limit
+    sent = 0
+    url = serve do |client|
+      client.gets
+      client.write("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n")
+      200.times { sent += client.write("x" * 100_000) }
+    end
+
+    error = assert_raises(Dubhe::Error) { Dubhe::Fetch::Client.new(max_bytes: 1000).get(url) }
+    assert_includes error.message, "size limit"
+    @thread.join
+    assert_operator sent, :<, 20_000_000
+  end
+
+  def test_fetch_reports_protocol_failures_as_dubhe_errors
+    url = serve { |client| client.gets; client.write("garbage\r\n\r\n") }
+
+    assert_raises(Dubhe::Error) { Dubhe::Fetch::Client.new.get(url) }
+    assert_raises(Dubhe::Error) { Dubhe::Fetch::Client.new.get("http://a b/") }
+  end
 end

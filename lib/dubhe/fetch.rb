@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "net/http"
+require "openssl"
 require "uri"
 
 module Dubhe
@@ -27,9 +28,15 @@ module Dubhe
         request["User-Agent"] = @user_agent
         request["Accept"] = "application/rss+xml, application/atom+xml, application/feed+json, application/json, text/xml, text/html;q=0.8"
         headers.each { |key, value| request[key.to_s] = value.to_s unless value.nil? || value.to_s.empty? }
+        body = +"".b
         response = Net::HTTP.start(uri.host, uri.port, use_ssl: uri.scheme == "https",
           open_timeout: @open_timeout, read_timeout: @read_timeout) do |http|
-          http.request(request)
+          http.request(request) do |message|
+            message.read_body do |chunk|
+              body << chunk
+              raise Dubhe::Error, "response exceeds size limit" if body.bytesize > @max_bytes
+            end
+          end
         end
         if REDIRECTS.include?(response.code)
           location = response["location"]
@@ -37,11 +44,9 @@ module Dubhe
 
           return get(URI.join(uri.to_s, location).to_s, headers: headers, redirects: redirects + 1)
         end
-        body = response.body.to_s
-        raise Dubhe::Error, "response exceeds size limit" if body.bytesize > @max_bytes
-
         Response.new(status: response.code.to_i, headers: response.each_header.to_h, body: body, uri: uri.to_s)
-      rescue SocketError, Timeout::Error, IOError, SystemCallError => error
+      rescue SocketError, Timeout::Error, IOError, SystemCallError, OpenSSL::SSL::SSLError, Net::ProtocolError,
+             Net::HTTPBadResponse, Net::HTTPHeaderSyntaxError, URI::Error, Zlib::Error => error
         raise Dubhe::Error, "fetch failed for #{url}: #{error.message}"
       end
     end
