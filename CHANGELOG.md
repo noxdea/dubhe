@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.1 — 2026-12-24
 
 - Add `Feeds#subscribe`, which finds the feed behind a web page address and takes its title.
 - Add `Feeds#entries(subscription:)`, `Feeds#unread_counts`, and `Feeds#update` for titles and groups.
