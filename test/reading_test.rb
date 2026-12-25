@@ -208,17 +208,62 @@ class ReadingTest < Minitest::Test
 
       3. three
       > quoted
+
       ####### seven
-      <script>x</script> [bad](javascript:x) \\*plain\\*
+      [bad](javascript:x) \\*plain\\*
     MARKDOWN
     html = source.fetch_body(source.refresh.first).content
 
     ["<h1>Notes</h1><p>Some <em>soft</em> and <strong>strong</strong> <code>a &lt; b</code> text.</p>",
       "<pre><code>&lt;code&gt;\n</code></pre>", "<ul><li>one continued</li><li><a href=\"https://example.test/a_(b)_c\"",
-      "<ol><li>three</li></ol><blockquote><p>quoted</p></blockquote>", "<p>####### seven &lt;script&gt;", "*plain*"]
+      "<ol><li>three</li></ol><blockquote><p>quoted</p></blockquote>", "<p>####### seven", "*plain*"]
       .each { |expected| assert_includes html, expected }
     refute_includes html, "javascript"
     assert_includes Dubhe::Markdown.to_html("3. three"), %(<ol start="3">)
+  end
+
+  def test_docs_formats_tables_references_and_raw_html
+    source = docs({"a.md" => <<~MARKDOWN})
+      ---
+      title: "Named here"
+      ---
+      Setext
+      ======
+      | Name | Size |
+      |------|-----:|
+      | `a` \\| c | **1** |
+
+      - [x] done
+      - [ ] open
+
+        second paragraph
+
+      See [the page][p], https://example.test/bare, and a note[^1].
+      ![A *fine* & [good](x) picture](https://example.test/b.png)
+      Hard  
+      break
+      <!-- hidden -->
+      <p align="center" onclick="x()"><img src="https://example.test/i.png" alt="logo"></p>
+      <script>alert(1)</script>
+
+      [p]: https://example.test/page "Title"
+      [^1]: The note.
+    MARKDOWN
+    entry = source.refresh.first
+    html = source.fetch_body(entry).content
+
+    assert_equal "Named here", entry.title
+    ["<h1>Setext</h1>", "<th>Name</th><th>Size</th>", "<strong>1</strong>", "<td><code>a</code> | c</td>", "<li><p>☑ done</p>", "<p>☐ open</p>", "<p>second paragraph</p>",
+      "href=\"https://example.test/page\"", "href=\"https://example.test/bare\"", "note[1]", "Hard<br>break", "alt=\"logo\"",
+      "[1] The note.", "alt=\"A fine &amp; good picture\""].each { |expected| assert_includes html, expected }
+    %w[onclick <script hidden title:].each { |unwanted| refute_includes html, unwanted }
+    assert_includes Dubhe::Render.call(Jabbah.parse(html)), "| Name"
+  end
+
+  def test_docs_takes_the_title_from_a_heading_and_not_from_code
+    source = docs({"a.md" => "```\n# comment\n```\n\n# The *real* `one`\n"})
+
+    assert_equal "The real one", source.refresh.first.title
   end
 
   def test_docs_reads_markdown_that_is_not_utf8

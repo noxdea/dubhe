@@ -31,6 +31,7 @@ module Dubhe
 
   module Markdown
     def self.to_html: (String text) -> String
+    def self.title: (String text) -> String?
   end
 
   module Sources

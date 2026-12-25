@@ -34,7 +34,7 @@ JavaScript. The name comes from α Ursae Majoris and the Arabic *dubb*,
 - Local document sources with root-confined path resolution
 - Mail sources backed by Ukdah, including CID image replacement
 - Reader history, search, read/star state, and plain-text rendering
-- Markdown headings, lists, quotes, fenced code, emphasis, links, and images
+- CommonMark and GFM documents with tables, task lists, footnotes, reference links, and front matter
 
 ## Installation
 
@@ -44,7 +44,7 @@ Add `gem "dubhe"` to your Gemfile and run `bundle install`, or install directly:
 gem install dubhe
 ```
 
-Requires Ruby 3.2 or newer. Iklil, Jabbah, and Ukdah provide its parsing
+Requires Ruby 3.2 or newer. Beid, Iklil, Jabbah, and Ukdah provide its parsing
 and sanitization layers.
 
 ## Quick start
@@ -65,7 +65,8 @@ reader.entries.each { |entry| puts entry.title }
 Create `notes/` and add a Markdown or HTML file before running the example.
 Without an explicit `root:`, the store uses the user's XDG data directory.
 
-Markdown tables and raw HTML inside Markdown are shown as plain text.
+Beid parses the Markdown. Raw HTML inside it passes through the same policy as HTML
+documents. A `title` in the front matter names the entry, before the first heading.
 
 ## Feeds and mail
 
