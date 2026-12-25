@@ -80,7 +80,7 @@ module Dubhe
 
       def title_for(path)
         title = if markdown?(path)
-                  read_text(path)[/^#[ \t]+(.*)/, 1]
+                  Markdown.title(read_text(path))
                 else
                   document = Jabbah.parse(File.binread(path))
                   document.at("title")&.text || document.at("h1")&.text

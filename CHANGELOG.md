@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+- Parse Markdown with Beid. Tables, task lists, footnotes, reference links, bare addresses, hard line breaks, indented code,
+  underlined headings, and nested structures now follow CommonMark and GFM.
+- Show raw HTML inside Markdown, cleaned by the same policy as HTML documents, instead of its source.
+- Take the title of a Markdown document from its front matter, and ignore `#` comments in code.
+
 ## 0.1.1 — 2026-12-24
 
 - Add `Feeds#subscribe`, which finds the feed behind a web page address and takes its title.

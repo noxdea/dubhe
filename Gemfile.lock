@@ -25,6 +25,7 @@ PATH
   specs:
     dubhe (0.1.1)
       base64 (~> 0.2)
+      beid (~> 0.2)
       cgi (~> 0.4)
       iklil (~> 0.1)
       jabbah (~> 0.1)
@@ -35,6 +36,7 @@ GEM
   remote: https://rubygems.org/
   specs:
     base64 (0.3.0)
+    beid (0.2.0)
     cgi (0.5.2)
     drb (2.2.3)
     minitest (6.1.0)
@@ -58,6 +60,7 @@ DEPENDENCIES
 
 CHECKSUMS
   base64 (0.3.0) sha256=27337aeabad6ffae05c265c450490628ef3ebd4b67be58257393227588f5a97b
+  beid (0.2.0) sha256=bcb42939491c7d91562810277e6076f4bb4c84456e5a2e2952399da87047e64b
   bundler (4.0.19) sha256=b48056e4c77fb3853cc47775b5447ede44aaa4f53c32f168014ab4fe86587d47
   cgi (0.5.2) sha256=61ca30298171190fd4fa0d8018e57ada456eae9b7a2b78526debf7f0a0e6f8bb
   drb (2.2.3) sha256=0b00d6fdb50995fe4a45dea13663493c841112e4068656854646f418fda13373
