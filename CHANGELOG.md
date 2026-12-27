@@ -9,6 +9,7 @@
 - Refresh feeds from up to eight servers at once, and one feed at a time from each server. Set `concurrency:` to change it;
   a fetcher of your own runs one request at a time unless you do.
 - Wait as long as `Retry-After` asks when a server answers 429 or 503.
+- Number the text of long lists in linear time, follow the `value` of a list item, and align tables with Japanese text in `Render.call`.
 
 ## 0.1.1 — 2026-12-24
 

@@ -195,6 +195,13 @@ class ReadingTest < Minitest::Test
     assert_equal ["Real & T"], source.entries.map(&:title)
   end
 
+  def test_render_numbers_lists_and_aligns_wide_characters
+    text = ->(html) { Dubhe::Render.call(Jabbah.parse(html)) }
+    assert_equal "3. a\n9. b\n10. c", text.call('<ol start="3"><li>a</li><li value="9">b</li><li>c</li></ol>').gsub(/\n+/, "\n")
+    assert_equal "• a", text.call('<ul><li value="9">a</li></ul>')
+    assert_equal "| 名前 | n  |\n| a    | 東 |", text.call("<table><tr><th>名前</th><th>n</th></tr><tr><td>a</td><td>東</td></tr></table>")
+  end
+
   def test_docs_formats_markdown
     source = docs({"a.md" => <<~MARKDOWN})
       # Notes #
@@ -216,7 +223,7 @@ class ReadingTest < Minitest::Test
 
     ["<h1>Notes</h1><p>Some <em>soft</em> and <strong>strong</strong> <code>a &lt; b</code> text.</p>",
       "<pre><code>&lt;code&gt;\n</code></pre>", "<ul><li>one continued</li><li><a href=\"https://example.test/a_(b)_c\"",
-      "<ol><li>three</li></ol><blockquote><p>quoted</p></blockquote>", "<p>####### seven", "*plain*"]
+      "<li>three</li></ol><blockquote><p>quoted</p></blockquote>", "<p>####### seven", "*plain*"]
       .each { |expected| assert_includes html, expected }
     refute_includes html, "javascript"
     assert_includes Dubhe::Markdown.to_html("3. three"), %(<ol start="3">)
