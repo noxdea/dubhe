@@ -14,13 +14,20 @@ module Dubhe
       include Source
 
       MAX_DISCOVERED = 5
+      MAX_RETRY_DELAY = 7 * 24 * 60 * 60
 
       attr_reader :last_errors
 
-      def initialize(subscriptions: nil, store: Store.new, fetcher: Fetch::Client.new,
-                     policy: Policy.new(profile: :feed), interval: 3600, clock: -> { Time.now })
+      # refresh downloads from up to concurrency servers at once, and one feed at a time from
+      # each server. A fetcher of your own must be safe for threads to raise it from 1.
+      def initialize(subscriptions: nil, store: Store.new, fetcher: nil,
+                     policy: Policy.new(profile: :feed), interval: 3600, clock: -> { Time.now },
+                     concurrency: fetcher ? 1 : 8)
+        raise ArgumentError, "concurrency must be a positive integer" unless concurrency.is_a?(Integer) && concurrency.positive?
+
         @store = store
-        @fetcher = fetcher
+        @fetcher = fetcher || Fetch::Client.new
+        @concurrency = concurrency
         @policy = policy
         @interval = interval
         @clock = clock
@@ -90,43 +97,13 @@ module Dubhe
       def subscriptions = @subscriptions.dup
 
       def refresh(force: false)
-        refreshed = []
         now = @clock.call
-        @subscriptions = @subscriptions.map do |subscription|
-          next subscription if !force && subscription.next_refresh_at && subscription.next_refresh_at > now
-
-          begin
-            headers = {"If-None-Match" => subscription.etag, "If-Modified-Since" => subscription.last_modified}
-            response = download(subscription.url, headers: headers)
-            if response.status == 304
-              refreshed.concat(entries(subscription: subscription).select { |entry| entry.updated_at && entry.updated_at >= now - subscription.interval })
-              @last_errors.delete(subscription.id)
-              next schedule(subscription, now: now, failures: 0)
-            end
-
-            feed = read_feed(response, subscription.url)
-            received = feed.entries.filter_map do |raw_entry|
-              entry = convert_entry(subscription, raw_entry)
-              next if @store.deleted?(entry.id)
-
-              @raw_entries[entry.id] = raw_entry unless article?(entry)
-              entry
-            end
-            @store.save_entries(received)
-            received.each { |entry| @store.save_body(entry.id, fetch_body(entry)) if @raw_entries.key?(entry.id) }
-            refreshed.concat(received.map { |entry| @store.entry(entry.id) })
-            @last_errors.delete(subscription.id)
-            # A title that a person or an OPML file chose stays.
-            title = subscription.title == subscription.url ? feed.title : subscription.title
-            schedule(subscription, now: now, failures: 0, title: title, site_url: feed.site_url,
-              etag: response.headers["etag"], last_modified: response.headers["last-modified"])
-          rescue StandardError => error
-            @last_errors[subscription.id] = error
-            schedule(subscription, now: now, failures: subscription.failures + 1)
-          end
-        end
+        due = @subscriptions.select { |subscription| force || subscription.next_refresh_at.nil? || subscription.next_refresh_at <= now }
+        results = {}
+        each_download(due) { |subscription, response| results[subscription.id] = receive(subscription, response, now) }
+        @subscriptions = @subscriptions.map { |subscription| results[subscription.id]&.first || subscription }
         persist_subscriptions
-        refreshed
+        due.flat_map { |subscription| results[subscription.id].last }
       end
 
       def entries(filter: nil, subscription: nil)
@@ -228,10 +205,80 @@ module Dubhe
       end
 
       def download(url, headers: {})
-        response = @fetcher.get(url, headers: headers)
+        check(@fetcher.get(url, headers: headers))
+      end
+
+      def check(response)
         return response if response.status == 304 || response.status.between?(200, 299)
 
         raise Error, "server returned HTTP #{response.status}"
+      end
+
+      # Yields each subscription with its response, or with the error that prevented one, in
+      # the order in which they arrive.
+      def each_download(subscriptions, &block)
+        servers = subscriptions.group_by { |subscription| subscription.url[%r{\A\w+://[^/?#]+}] }.values
+        return servers.flatten.each { |subscription| yield subscription, fetch(subscription) } if @concurrency == 1 || servers.length < 2
+
+        waiting = Queue.new(servers).close
+        done = SizedQueue.new(@concurrency) # holds few responses, which may be large
+        threads = Array.new([@concurrency, servers.length].min) do
+          Thread.new do
+            while (server = waiting.pop)
+              server.each { |subscription| done << [subscription, fetch(subscription)] }
+            end
+          end
+        end
+        subscriptions.length.times { yield(*done.pop) }
+      ensure
+        threads&.each(&:kill)
+      end
+
+      def fetch(subscription)
+        @fetcher.get(subscription.url, headers: {"If-None-Match" => subscription.etag, "If-Modified-Since" => subscription.last_modified})
+      rescue StandardError => error
+        error
+      end
+
+      # Stores what a feed returned. Returns the changed subscription and the entries.
+      def receive(subscription, response, now)
+        raise response if response.is_a?(StandardError)
+
+        if check(response).status == 304
+          recent = entries(subscription: subscription).select { |entry| entry.updated_at && entry.updated_at >= now - subscription.interval }
+          @last_errors.delete(subscription.id)
+          return [schedule(subscription, now: now, failures: 0), recent]
+        end
+
+        feed = read_feed(response, subscription.url)
+        received = feed.entries.filter_map do |raw_entry|
+          entry = convert_entry(subscription, raw_entry)
+          next if @store.deleted?(entry.id)
+
+          @raw_entries[entry.id] = raw_entry unless article?(entry)
+          entry
+        end
+        @store.save_entries(received)
+        received.each { |entry| @store.save_body(entry.id, fetch_body(entry)) if @raw_entries.key?(entry.id) }
+        @last_errors.delete(subscription.id)
+        # A title that a person or an OPML file chose stays.
+        title = subscription.title == subscription.url ? feed.title : subscription.title
+        [schedule(subscription, now: now, failures: 0, title: title, site_url: feed.site_url,
+          etag: response.headers["etag"], last_modified: response.headers["last-modified"]), received.map { |entry| @store.entry(entry.id) }]
+      rescue StandardError => error
+        @last_errors[subscription.id] = error
+        [schedule(subscription, now: now, failures: subscription.failures + 1, retry_after: retry_after(response, now)), []]
+      end
+
+      # The seconds that an overloaded server asks to wait, given as a number or a date.
+      def retry_after(response, now)
+        return 0 unless response.respond_to?(:headers) && [429, 503].include?(response.status)
+
+        value = response.headers["retry-after"].to_s
+        seconds = value.match?(/\A\s*\d+\s*\z/) ? value.to_i : Time.httpdate(value) - now
+        seconds.clamp(0, MAX_RETRY_DELAY)
+      rescue ArgumentError
+        0
       end
 
       def read_feed(response, url)
@@ -317,8 +364,8 @@ module Dubhe
       end
 
       def schedule(subscription, now:, failures:, title: subscription.title, site_url: subscription.site_url,
-                   etag: subscription.etag, last_modified: subscription.last_modified)
-        delay = failures.zero? ? subscription.interval : [300 * (3**(failures - 1)), 21_600].min
+                   etag: subscription.etag, last_modified: subscription.last_modified, retry_after: 0)
+        delay = failures.zero? ? subscription.interval : [[300 * (3**(failures - 1)), 21_600].min, retry_after].max
         Subscription.new(id: subscription.id, title: title || subscription.title, url: subscription.url,
           site_url: site_url, group: subscription.group, etag: etag, last_modified: last_modified,
           interval: subscription.interval, next_refresh_at: now + delay, failures: failures)

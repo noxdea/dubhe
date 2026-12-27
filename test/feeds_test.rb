@@ -53,6 +53,67 @@ class FeedsTest < Minitest::Test
     [source, a, b]
   end
 
+  # Answers a request only once another server is asked too, and notes parallel requests to one server.
+  class Meeting < Site
+    attr_reader :crowded
+
+    def initialize(pages, servers)
+      super(pages)
+      @servers = servers
+      @asked = Hash.new(0)
+      @seen = {}
+      @lock = Mutex.new
+      @arrival = ConditionVariable.new
+    end
+
+    def get(url, headers: {})
+      host = URI(url).host
+      @lock.synchronize do
+        @crowded = true if (@asked[host] += 1) > 1
+        @seen[host] = true
+        @arrival.broadcast
+        @arrival.wait(@lock, 5) while @seen.length < @servers && @asked[host].positive? && !@late
+        @late ||= @seen.length < @servers
+      end
+      raise IOError, "gone" if url.end_with?("gone")
+
+      super
+    ensure
+      @lock.synchronize { @asked[host] -= 1 }
+    end
+  end
+
+  def test_refresh_asks_several_servers_at_once_and_each_server_once_at_a_time
+    urls = %w[https://a.test/1 https://b.test/gone https://a.test/2 https://c.test/1]
+    pages = urls.to_h { |url| [url, feed(url[8..], "entry" => NEW)] }
+    source = Dubhe::Sources::Feeds.new(store: @store, fetcher: Meeting.new(pages, 3), clock: -> { NEW }, concurrency: 3)
+    urls.each { |url| source.add(url) }
+    entries = source.refresh
+    ids = source.subscriptions.map(&:id)
+    assert_equal [ids[0], ids[2], ids[3]], entries.map { |entry| entry.id[/\A[^:]+/] }
+    assert_equal [ids[1]], source.last_errors.keys
+    assert_equal ["a.test/1", "https://b.test/gone", "a.test/2", "c.test/1"], source.subscriptions.map(&:title)
+    assert_equal [0, 1, 0, 0], source.subscriptions.map(&:failures)
+    fetcher = source.instance_variable_get(:@fetcher)
+    refute fetcher.crowded
+    refute fetcher.instance_variable_get(:@late)
+    assert_raises(ArgumentError) { Dubhe::Sources::Feeds.new(store: @store, concurrency: 0) }
+  end
+
+  def test_refresh_waits_as_long_as_an_overloaded_server_asks
+    {["429", "7200"] => 7200, ["503", (NEW + 9000).httpdate] => 9000, ["503", "soon"] => 300, ["429", "5"] => 300,
+      ["500", "7200"] => 300, ["429", "99999999"] => 604_800}.each do |(status, value), delay|
+      fetcher = Object.new
+      fetcher.define_singleton_method(:get) do |url, headers: {}|
+        FakeFetcher::Response.new(status: status.to_i, headers: {"retry-after" => value}, body: "", uri: url)
+      end
+      source = Dubhe::Sources::Feeds.new(subscriptions: [{url: "https://a.test/feed"}], store: @store, fetcher: fetcher, clock: -> { NEW })
+      assert_empty source.refresh
+      assert_equal delay, source.subscriptions.first.next_refresh_at - NEW, value
+      assert_match(/HTTP #{status}/, source.last_errors.values.first.message)
+    end
+  end
+
   def test_subscribe_finds_the_feed_of_a_web_page
     page = <<~HTML
       <link rel="alternate" type="application/json" href="/wp-json/wp/v2/pages/1">

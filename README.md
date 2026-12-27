@@ -98,7 +98,10 @@ raises `Dubhe::Error` when the page has none.
 without a date. A pruned entry does not return while its feed still lists it.
 Call `store.compact!` now and then to shrink the index files.
 
-`feeds.last_errors` records refresh failures per subscription. Feeds use
+`refresh` downloads from up to eight servers at once, and one feed at a time from
+each server; `concurrency:` changes that. Your own `fetcher:` gets one request at a
+time unless you set it. `feeds.last_errors` records refresh failures per subscription,
+and a server that answers 429 or 503 is left alone for as long as `Retry-After` asks. Feeds use
 ETag and Last-Modified for conditional requests; subscriptions can be
 imported and exported as OPML. For local mail, use
 `Dubhe::Sources::Mail.new(path: "archive.mbox", store: store)`.

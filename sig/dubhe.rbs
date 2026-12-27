@@ -37,7 +37,7 @@ module Dubhe
   module Sources
     class Feeds
       attr_reader last_errors: Hash[String, StandardError]
-      def initialize: (?subscriptions: Array[untyped]?, ?store: Store, ?fetcher: untyped, ?policy: Policy, ?interval: Integer, ?clock: ^() -> Time) -> void
+      def initialize: (?subscriptions: Array[untyped]?, ?store: Store, ?fetcher: untyped, ?policy: Policy, ?interval: Integer, ?clock: ^() -> Time, ?concurrency: Integer) -> void
       def self.discover: (untyped html, ?base_url: String?) -> Array[String]
       def subscribe: (String address, ?group: String?) -> untyped
       def add: (String url, ?title: String?, ?site_url: String?, ?group: String?) -> untyped

@@ -6,6 +6,9 @@
   underlined headings, and nested structures now follow CommonMark and GFM.
 - Show raw HTML inside Markdown, cleaned by the same policy as HTML documents, instead of its source.
 - Take the title of a Markdown document from its front matter, and ignore `#` comments in code.
+- Refresh feeds from up to eight servers at once, and one feed at a time from each server. Set `concurrency:` to change it;
+  a fetcher of your own runs one request at a time unless you do.
+- Wait as long as `Retry-After` asks when a server answers 429 or 503.
 
 ## 0.1.1 — 2026-12-24
 
