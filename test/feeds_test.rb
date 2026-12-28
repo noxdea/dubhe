@@ -216,6 +216,21 @@ class FeedsTest < Minitest::Test
     assert_includes source.fetch_body(entry).content, "The whole article."
   end
 
+  def test_relative_links_start_from_the_xml_base_of_the_entry
+    atom = <<~XML
+      <feed xmlns="http://www.w3.org/2005/Atom"><title>A</title><id>f</id><updated>2026-01-01T00:00:00Z</updated>
+      <entry xml:base="https://files.test/2026/"><title>based</title><id>1</id><updated>2026-01-01T00:00:00Z</updated>
+      <link href="https://a.test/posts/1"/><content type="html">&lt;a href="more"&gt;more&lt;/a&gt;</content></entry>
+      <entry><title>plain</title><id>2</id><updated>2026-01-01T00:00:00Z</updated>
+      <link href="https://a.test/posts/2"/><content type="html">&lt;a href="more"&gt;more&lt;/a&gt;</content></entry></feed>
+    XML
+    source = feeds({"https://a.test/feed" => atom})
+    source.subscribe("https://a.test/feed")
+    bodies = source.refresh.to_h { |entry| [entry.title, source.fetch_body(entry)] }
+    assert_equal({"based" => "https://files.test/2026/", "plain" => "https://a.test/posts/2"}, bodies.transform_values(&:base_url))
+    assert_includes bodies["based"].content, "https://files.test/2026/more"
+  end
+
   def test_removing_a_feed_with_its_entries_lets_it_come_back
     source, a, = two_feeds
     source.remove(a.id, entries: true)

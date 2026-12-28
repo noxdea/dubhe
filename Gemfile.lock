@@ -27,7 +27,7 @@ PATH
       base64 (~> 0.2)
       beid (~> 0.2)
       cgi (~> 0.4)
-      iklil (~> 0.1)
+      iklil (~> 0.1, >= 0.1.2)
       jabbah (~> 0.1)
       rexml (~> 3.4)
       ukdah (~> 0.1)

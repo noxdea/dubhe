@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- Resolve relative links in an entry from the `xml:base` that its feed declares.
+
 ## 0.1.2 — 2026-12-28
 
 - Parse Markdown with Beid. Tables, task lists, footnotes, reference links, bare addresses, hard line breaks, indented code,

@@ -138,11 +138,12 @@ module Dubhe
           return Body.new(kind: :text, content: entry.summary.to_s, base_url: entry.url, attachments: [], headers: {})
         end
         content = source.content.to_s
+        base_url = source.base_url || entry.url
         if source.html?
-          result = @policy.apply(content, base_url: entry.url)
-          Body.new(kind: :html, content: result.html, base_url: entry.url, attachments: source.enclosures, headers: {"blocked_count" => result.blocked_count})
+          result = @policy.apply(content, base_url: base_url)
+          Body.new(kind: :html, content: result.html, base_url: base_url, attachments: source.enclosures, headers: {"blocked_count" => result.blocked_count})
         else
-          Body.new(kind: :text, content: content, base_url: entry.url, attachments: source.enclosures, headers: {})
+          Body.new(kind: :text, content: content, base_url: base_url, attachments: source.enclosures, headers: {})
         end
       end
 
