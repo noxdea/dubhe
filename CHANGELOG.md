@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## 0.1.2 — 2026-12-28
 
 - Parse Markdown with Beid. Tables, task lists, footnotes, reference links, bare addresses, hard line breaks, indented code,
   underlined headings, and nested structures now follow CommonMark and GFM.

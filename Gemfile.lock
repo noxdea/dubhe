@@ -1,29 +1,29 @@
 GIT
   remote: https://github.com/noxdea/iklil.git
-  revision: 310496646cd65a32b5ecaec1ec53c83b2bdf811c
-  tag: v0.1.1
+  revision: 426a500710f4c072dc4647ecd6a4540c75a51997
+  tag: v0.1.2
   specs:
-    iklil (0.1.1)
+    iklil (0.1.2)
       rexml (>= 3.2, < 4)
 
 GIT
   remote: https://github.com/noxdea/jabbah.git
-  revision: 10e9db4bde72adaa93b5c44856248fbafbc703c5
-  tag: v0.1.1
+  revision: 77f909e1c7326400deb880966659e3e0aa3e4fe7
+  tag: v0.1.2
   specs:
-    jabbah (0.1.1)
+    jabbah (0.1.2)
 
 GIT
   remote: https://github.com/noxdea/ukdah.git
-  revision: d5fdcddd77d9336c221a08a42c5f8583ed820bf1
-  tag: v0.1.1
+  revision: c54366e48d1802e763fd875dd2f554d695564db0
+  tag: v0.1.2
   specs:
-    ukdah (0.1.1)
+    ukdah (0.1.2)
 
 PATH
   remote: .
   specs:
-    dubhe (0.1.1)
+    dubhe (0.1.2)
       base64 (~> 0.2)
       beid (~> 0.2)
       cgi (~> 0.4)
@@ -36,7 +36,7 @@ GEM
   remote: https://rubygems.org/
   specs:
     base64 (0.3.0)
-    beid (0.2.0)
+    beid (0.2.1)
     cgi (0.5.2)
     drb (2.2.3)
     minitest (6.1.0)
@@ -60,18 +60,18 @@ DEPENDENCIES
 
 CHECKSUMS
   base64 (0.3.0) sha256=27337aeabad6ffae05c265c450490628ef3ebd4b67be58257393227588f5a97b
-  beid (0.2.0) sha256=bcb42939491c7d91562810277e6076f4bb4c84456e5a2e2952399da87047e64b
+  beid (0.2.1) sha256=20fc44245774e354fb804d7a7871d84a3da67776e527060e5797111cebf78e2c
   bundler (4.0.19) sha256=b48056e4c77fb3853cc47775b5447ede44aaa4f53c32f168014ab4fe86587d47
   cgi (0.5.2) sha256=61ca30298171190fd4fa0d8018e57ada456eae9b7a2b78526debf7f0a0e6f8bb
   drb (2.2.3) sha256=0b00d6fdb50995fe4a45dea13663493c841112e4068656854646f418fda13373
-  dubhe (0.1.1)
-  iklil (0.1.1)
-  jabbah (0.1.1)
+  dubhe (0.1.2)
+  iklil (0.1.2)
+  jabbah (0.1.2)
   minitest (6.1.0) sha256=ff373595aa8888631e8a5463986a76b3845346ae6d7fa46e139c1633d418076e
   prism (2.1.0) sha256=1c0a7c6dea0e93183390fb123f007564dbe663198e2f86ad87204151147601f3
   rake (13.4.2) sha256=cb825b2bd5f1f8e91ca37bddb4b9aaf345551b4731da62949be002fa89283701
   rexml (3.4.5) sha256=65533089925a7cdfd416ba865d44f5bb1d13e106a3d7f2551de678e7bcd3be24
-  ukdah (0.1.1)
+  ukdah (0.1.2)
 
 BUNDLED WITH
   4.0.19
