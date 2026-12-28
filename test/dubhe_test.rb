@@ -75,6 +75,12 @@ class DubheTest < Minitest::Test
   def test_feed_discovery_and_reader_history
     links = Dubhe::Sources::Feeds.discover('<link rel="alternate" type="application/atom+xml" href="/feed.atom">', base_url: "https://example.test/page")
     assert_equal ["https://example.test/feed.atom"], links
+    link = '<link rel="alternate" type="application/rss+xml" href="feed.xml">'
+    discover = ->(base, url = nil) { Dubhe::Sources::Feeds.discover(base + link, base_url: url) }
+    assert_equal ["https://example.test/blog/feed.xml"], discover.call('<base target="_blank"><base href="/blog/">', "https://example.test/a/b")
+    assert_equal ["https://cdn.test/x/feed.xml"], discover.call('<base href="https://cdn.test/x/">')
+    assert_equal ["https://example.test/a/feed.xml"], discover.call('<base href="http://[">', "https://example.test/a/b")
+    assert_equal ["feed.xml"], discover.call('<base href="/blog/">')
 
     source = Struct.new(:id) do
       def entries(filter: nil) = []

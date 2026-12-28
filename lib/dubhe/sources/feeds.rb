@@ -182,18 +182,25 @@ module Dubhe
 
       def self.discover(html, base_url: nil)
         document = html.is_a?(Jabbah::Document) ? html : Jabbah.parse(html)
+        base = document.search("base").filter_map { |element| element["href"] }.first
+        base = resolve(base, base_url) if base
+        base_url = base if base&.match?(/\Ahttps?:/i)
         document.search("link").filter_map do |link|
           rel = link["rel"].to_s.split.map(&:downcase)
           type = link["type"].to_s.downcase
           next unless rel.include?("alternate") && %w[application/rss+xml application/atom+xml application/feed+json application/json].include?(type)
 
           href = link["href"]
-          next unless href && !href.empty?
-          base_url ? URI.join(base_url, href).to_s : href
-        rescue URI::InvalidURIError
-          nil
+          resolve(href, base_url) if href && !href.empty?
         end.uniq
       end
+
+      def self.resolve(href, base_url)
+        base_url ? URI.join(base_url, href.strip).to_s : href
+      rescue URI::Error
+        nil
+      end
+      private_class_method :resolve
 
       private
 

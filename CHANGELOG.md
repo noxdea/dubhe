@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - Resolve relative links in an entry from the `xml:base` that its feed declares.
+- Find the feed of a page that sets another base for its addresses with `<base href>`.
 
 ## 0.1.2 — 2026-12-28
 
