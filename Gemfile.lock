@@ -15,10 +15,10 @@ GIT
 
 GIT
   remote: https://github.com/noxdea/ukdah.git
-  revision: c54366e48d1802e763fd875dd2f554d695564db0
-  tag: v0.1.2
+  revision: e327f1610a47b3118b98674715e10fac50a5c076
+  tag: v0.1.0
   specs:
-    ukdah (0.1.2)
+    ukdah (0.1.0)
 
 PATH
   remote: .
@@ -71,7 +71,7 @@ CHECKSUMS
   prism (2.1.0) sha256=1c0a7c6dea0e93183390fb123f007564dbe663198e2f86ad87204151147601f3
   rake (13.4.2) sha256=cb825b2bd5f1f8e91ca37bddb4b9aaf345551b4731da62949be002fa89283701
   rexml (3.4.5) sha256=65533089925a7cdfd416ba865d44f5bb1d13e106a3d7f2551de678e7bcd3be24
-  ukdah (0.1.2)
+  ukdah (0.1.0)
 
 BUNDLED WITH
   4.0.19
