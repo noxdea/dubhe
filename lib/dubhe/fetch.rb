@@ -22,6 +22,7 @@ module Dubhe
       def get(url, headers: {}, redirects: 0)
         uri = URI.parse(url.to_s)
         raise Dubhe::Error, "only HTTP(S) URLs are supported" unless %w[http https].include?(uri.scheme)
+        raise Dubhe::Error, "address has no host: #{url}" if uri.host.to_s.empty?
         raise Dubhe::Error, "too many redirects" if redirects > 5
 
         request = Net::HTTP::Get.new(uri.request_uri)

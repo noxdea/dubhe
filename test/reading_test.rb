@@ -360,4 +360,122 @@ class ReadingTest < Minitest::Test
     assert_raises(Dubhe::Error) { Dubhe::Fetch::Client.new.get(url) }
     assert_raises(Dubhe::Error) { Dubhe::Fetch::Client.new.get("http://a b/") }
   end
+
+  def test_fetch_follows_redirects_and_sends_the_same_headers
+    server = TCPServer.new("127.0.0.1", 0)
+    requests = []
+    thread = Thread.new do
+      loop do
+        client = server.accept
+        lines = []
+        while (line = client.gets&.chomp) && !line.empty?
+          lines << line
+        end
+        requests << lines
+        client.write(case lines.first
+                     when /start/ then "HTTP/1.1 302 Found\r\nLocation: next?a=1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                     when /loop/ then "HTTP/1.1 301 Moved\r\nLocation: /dir/loop\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                     when /lost/ then "HTTP/1.1 307 Lost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                     else "HTTP/1.1 404 No\r\nX-Test: yes\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi"
+                     end)
+        client.close
+      end
+    rescue IOError, SystemCallError
+      nil
+    end
+    base = "http://127.0.0.1:#{server.addr[1]}/dir"
+    client = Dubhe::Fetch::Client.new(user_agent: "Test")
+
+    response = client.get("#{base}/start", headers: {"If-None-Match" => "x", "If-Modified-Since" => nil, "X-Empty" => ""})
+    assert_equal [404, "hi", "yes", "#{base}/next?a=1"], [response.status, response.body, response.headers["x-test"], response.uri]
+    assert_equal ["GET /dir/start HTTP/1.1", "GET /dir/next?a=1 HTTP/1.1"], requests.map(&:first)
+    requests.each do |lines|
+      assert_includes lines, "User-Agent: Test"
+      assert_includes lines, "If-None-Match: x"
+      assert_empty lines.grep(/\A(?:If-Modified-Since|X-Empty)/i)
+    end
+
+    requests.clear
+    assert_match(/too many redirects/, assert_raises(Dubhe::Error) { client.get("#{base}/loop") }.message)
+    assert_equal 6, requests.length
+    assert_match(/without location/, assert_raises(Dubhe::Error) { client.get("#{base}/lost") }.message)
+  ensure
+    server&.close
+    thread&.join
+  end
+
+  def test_fetch_rejects_addresses_without_a_web_server
+    client = Dubhe::Fetch::Client.new
+    ["ftp://example.test/", "file:///etc/hosts", ""].each { |url| assert_match(/only HTTP/, assert_raises(Dubhe::Error) { client.get(url) }.message) }
+    ["http:feed", "https:///feed", "http://"].each { |url| assert_match(/no host/, assert_raises(Dubhe::Error) { client.get(url) }.message) }
+  end
+
+  def test_reader_goes_back_and_forward_and_forgets_what_was_ahead
+    source = docs({"a.html" => "A", "b.html" => "B", "c.html" => "C"})
+    reader = Dubhe::Reader.new(store: @store)
+    assert_same source, reader.add_source(source)
+    a, b, c = reader.refresh.sort_by(&:title)
+    read = ->(body) { body && [Jabbah.parse(body.content).text.strip, reader.current_entry.title] }
+
+    assert_nil reader.forward
+    assert_equal %w[A a], read.call(reader.open(a))
+    assert_equal %w[B b], read.call(reader.open(b))
+    assert_nil reader.forward
+    assert_equal %w[A a], read.call(reader.back)
+    assert_nil reader.back
+    assert_equal %w[B b], read.call(reader.forward)
+    reader.back
+    assert_equal %w[C c], read.call(reader.open(c))
+    assert_nil reader.forward
+    assert_equal %w[A a], read.call(reader.back)
+    assert_raises(Dubhe::Error) { reader.open(entry(source_id: "missing")) }
+    assert_equal a, reader.current_entry
+  end
+
+  def test_reader_lists_the_entries_of_one_source_or_all_newest_first
+    dated = Class.new do
+      include Dubhe::Source
+      attr_reader :id
+      define_method(:initialize) { |id, entries| @id, @entries = id, entries }
+      define_method(:entries) { |filter: nil| filter ? @entries.select(&filter) : @entries }
+    end
+    old, new = [2020, 2022].map { |year| entry("e#{year}", published_at: Time.utc(year)) }
+    updated = entry("updated", published_at: Time.utc(2019), updated_at: Time.utc(2021))
+    undated = entry("undated")
+    reader = Dubhe::Reader.new(sources: [dated.new("x", [undated, old, updated]), dated.new("y", [new])], store: @store)
+
+    assert_equal [new, updated, old, undated], reader.entries
+    assert_equal [updated, old, undated], reader.entries(source_id: "x")
+    assert_equal [old], reader.entries(source_id: "x", filter: ->(entry) { entry == old })
+    assert_empty reader.entries(source_id: "z")
+  end
+
+  def test_opml_keeps_titles_groups_and_sites
+    source = Dubhe::Sources::Feeds.new(store: @store)
+    source.import_opml('<opml><body><outline text="G"><outline text="A" xmlUrl="https://a.test/f" htmlUrl="https://a.test/"/></outline>' \
+      '<outline text="B" xmlUrl="https://b.test/f"/></body></opml>')
+    details = ->(feeds) { feeds.subscriptions.map { |feed| [feed.title, feed.url, feed.site_url, feed.group] }.sort }
+    expected = [["A", "https://a.test/f", "https://a.test/", "G"], ["B", "https://b.test/f", nil, nil]]
+    assert_equal expected, details.call(source)
+
+    copy = Dubhe::Sources::Feeds.new(store: Dubhe::Store.new(root: File.join(@root, "copy")))
+    copy.import_opml(source.export_opml)
+    assert_equal expected, details.call(copy)
+    refute copy.remove("https://c.test/f")
+  end
+
+  def test_sources_name_themselves
+    sources = [feeds(""), docs({"a.md" => ""}), mail("Subject: S\n\nB")]
+
+    assert_equal [%w[Feeds rss], %w[notes folder], %w[message.eml mail]], sources.map { |source| [source.title, source.icon] }
+    assert_equal 3, sources.map(&:id).uniq.length
+    assert_equal [true, false], %i[search fly].map { |capability| sources.map { |source| source.supports?(capability) }.uniq }.map(&:first)
+  end
+
+  def test_policy_names_the_addresses_that_leave_the_reader
+    policy = Dubhe::Policy.new
+
+    assert(["http://a.test", "HTTPS://a.test", "mailto:a@b.test"].all? { |url| policy.external_url?(url) })
+    assert(["#top", "a/b.html", "javascript:x", "file:///a", "http://[", nil].none? { |url| policy.external_url?(url) })
+  end
 end
