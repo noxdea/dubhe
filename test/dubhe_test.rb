@@ -21,6 +21,8 @@ class DubheTest < Minitest::Test
       File.write(File.join(root, "ok.html"), "ok")
       assert_equal File.realpath(File.join(root, "ok.html")), policy.resolve_local(root, "ok.html")
       assert_raises(Dubhe::Policy::Denied) { policy.resolve_local(root, "../outside") }
+      %w[new.md new/page.md].each { |path| assert_equal File.join(File.expand_path(root), path), policy.resolve_local(root, path) }
+      assert_raises(Dubhe::Policy::Denied) { policy.resolve_local(File.join(root, "missing"), "a") }
     end
   end
 
@@ -99,6 +101,7 @@ class DubheTest < Minitest::Test
 
       assert docs.supports?(:refresh)
       assert mail.supports?(:refresh)
+      assert Class.new { include Dubhe::Source }.new.supports?(:refresh)
     end
   end
 

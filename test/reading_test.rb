@@ -72,9 +72,9 @@ class ReadingTest < Minitest::Test
     @store.save_entry(entry)
     reader = Dubhe::Reader.new(store: @store)
 
-    reader.star(entry)
+    assert_equal entry, reader.star(entry)
     assert_equal [true, :unread], [@store.entry("id").starred?, @store.entry("id").state]
-    reader.mark_read(entry)
+    assert_equal entry, reader.mark_read(entry)
     assert_equal [true, true], [@store.entry("id").starred?, @store.entry("id").read?]
     reader.star(entry, starred: false)
     assert_equal [false, true], [@store.entry("id").starred?, @store.entry("id").read?]
@@ -226,7 +226,8 @@ class ReadingTest < Minitest::Test
       "<li>three</li></ol><blockquote><p>quoted</p></blockquote>", "<p>####### seven", "*plain*"]
       .each { |expected| assert_includes html, expected }
     refute_includes html, "javascript"
-    assert_includes Dubhe::Markdown.to_html("3. three"), %(<ol start="3">)
+    [2, 3].each { |number| assert_includes Dubhe::Markdown.to_html("#{number}. item"), %(<ol start="#{number}">) }
+    assert_includes Dubhe::Markdown.to_html("1. one"), "<ol><li>"
   end
 
   def test_docs_formats_tables_references_and_raw_html
@@ -281,12 +282,14 @@ class ReadingTest < Minitest::Test
 
   def test_mail_embeds_inline_images_by_exact_identifier
     source = mail("Content-Type: multipart/related; boundary=b\n\n--b\nContent-Type: text/html\n\n" \
-      "<img src='cid:Logo@X'><img src='cid:logo@xy'>\n--b\nContent-Type: image/png\nContent-ID: <Logo@X>\n" \
-      "Content-Transfer-Encoding: base64\n\niVBORw0KGgo=\n--b--\n")
+      "<img src='cid:Logo@X'><img src='cid:logo@xy'><img src='cid:Logo%40X' alt='escaped'><img src='cid:5%x' alt='percent'>\n--b\nContent-Type: image/png\nContent-ID: <Logo@X>\n" \
+      "Content-Transfer-Encoding: base64\n\niVBORw0KGgo=\n--b\nContent-Type: image/gif\nContent-ID: <5%x>\n\nGIF\n--b--\n")
     html = source.fetch_body(source.refresh.first).content
 
     assert_includes html, "data:image/png;base64,iVBORw0KGgo=\""
     assert_includes html, "cid:logo@xy"
+    assert_equal 2, html.scan("data:image/png").length
+    assert_includes html, "data:image/gif"
   end
 
   def test_mail_reads_a_spool_and_links_replies
@@ -301,9 +304,34 @@ class ReadingTest < Minitest::Test
       References: <0@example.test> <1@example.test>
 
       y
+
+      From a@example.test Mon Jan  1 00:00:00 2024
+      Message-ID: <3@example.test>
+      In-Reply-To: <2@example.test>
+
+      z
+
+      From a@example.test Mon Jan  1 00:00:00 2024
+      Message-ID: <4@example.test>
+      References: <0@example.test>
+
+      z
     MBOX
 
-    assert_equal [nil, entries.first.id], entries.map(&:parent_id)
+    assert_equal [nil, entries[0].id, entries[1].id, nil], entries.map(&:parent_id)
+    assert_empty mail("", name: "empty.mbox").refresh
+  end
+
+  def test_mail_names_the_sender_and_joins_flowed_lines
+    source = mail("From: Ann <ann@example.test>, bob@example.test\nContent-Type: text/plain; format=flowed\n\none \ntwo\n")
+    entry = source.entries.first
+    assert_equal "ann@example.test, bob@example.test", entry.author
+    [source, Dubhe::Sources::Mail.new(path: File.join(@root, "message.eml"), store: @store)].each do |current|
+      assert_equal "one two", current.fetch_body(entry).content.strip
+    end
+    File.binwrite(File.join(@root, "message.eml"), "From: eve@example.test\n\nx")
+    assert_equal [entry.author], source.entries.map(&:author)
+    assert_equal "one two", Dubhe::Reader.new(sources: [source], store: @store).open(entry).content.strip
   end
 
   def test_search_matches_japanese_text
@@ -392,6 +420,7 @@ class ReadingTest < Minitest::Test
     requests.each do |lines|
       assert_includes lines, "User-Agent: Test"
       assert_includes lines, "If-None-Match: x"
+      assert_match(/rss.*atom/, lines.grep(/\AAccept: /).first)
       assert_empty lines.grep(/\A(?:If-Modified-Since|X-Empty)/i)
     end
 
@@ -477,5 +506,103 @@ class ReadingTest < Minitest::Test
 
     assert(["http://a.test", "HTTPS://a.test", "mailto:a@b.test"].all? { |url| policy.external_url?(url) })
     assert(["#top", "a/b.html", "javascript:x", "file:///a", "http://[", nil].none? { |url| policy.external_url?(url) })
+  end
+
+  def test_store_lives_in_the_data_directory_of_the_user
+    saved = ENV.to_h.slice("XDG_DATA_HOME", "HOME")
+    ENV["XDG_DATA_HOME"] = File.join(@root, "xdg")
+    assert_equal File.join(@root, "xdg", "dubhe"), Dubhe::Store.new.root
+    ENV["XDG_DATA_HOME"] = ""
+    ENV["HOME"] = @root
+    assert_equal File.join(@root, ".local", "share", "dubhe"), Dubhe::Store.new.root
+  ensure
+    %w[XDG_DATA_HOME HOME].each { |name| ENV[name] = saved[name] }
+  end
+
+  def test_store_leaves_out_deleted_entries_and_compacts_its_files
+    @store.save_entries([entry("a"), entry("b", title: "old"), entry("b")])
+    @store.save_entry(entry("b", title: "new"))
+    %i[read unread read].each { |state| @store.update_state("b", state: state) }
+    @store.delete_entries(["a"])
+    assert_equal ["b"], @store.entries.map(&:id)
+
+    assert_same @store, @store.compact!
+    assert_equal [1, 1], %w[entries state].map { |name| File.foreach(File.join(@store.root, "index", "#{name}.jsonl")).count }
+    assert_equal [["new", :read]], @store.entries.map { |value| [value.title, value.state] }
+  end
+
+  def test_store_follows_a_file_that_another_writer_replaced
+    3.times { |number| @store.save_entry(entry("a", title: "title #{number}")) }
+    assert_equal 1, @store.entries.length
+    other = Dubhe::Store.new(root: @store.root)
+    other.compact!
+    other.save_entries(("b".."k").map { |id| entry(id) })
+    assert_equal ("a".."k").to_a, @store.entries.map(&:id)
+  end
+
+  def test_store_reads_a_line_that_is_still_being_written
+    path = File.join(@store.root, "index", "entries.jsonl")
+    line = JSON.generate({"id" => "a", "source_id" => "s", "title" => "T"}) + "\n"
+    File.binwrite(path, line.byteslice(0, 9))
+    assert_empty @store.entries
+    File.open(path, "ab") { |file| file.write(line.byteslice(9..)) }
+    assert_equal ["a"], @store.entries.map(&:id)
+    %w[b c d].each do |id|
+      @store.save_entry(entry(id))
+      assert_equal id, @store.entries.last.id
+    end
+  end
+
+  def test_store_hands_out_copies_and_finds_bodies_of_earlier_versions
+    @store.save_entry(entry)
+    @store.entry("id").title << " changed"
+    assert_equal "T", @store.entry("id").title
+
+    @store.save_body("id", body("x", attachments: ["a.pdf", :b]))
+    assert_equal ["a.pdf", "b"], @store.body("id").attachments
+    digest = Digest::SHA256.hexdigest("id")
+    assert_path_exists File.join(@store.root, "bodies", digest[0, 2], digest[2, 2], "#{digest}.html")
+  end
+
+  def test_docs_lists_pages_without_a_refresh
+    source = docs({"a.md" => "# A\n\nwords", "sub/b.md" => "# B", "c.txt" => "x", "node_modules/d.md" => "x", "e.md/f.txt" => "x"})
+    entries = source.entries
+    assert_equal ["A", "B"], entries.map(&:title)
+    assert_equal [nil, "#{source.id}:sub"], entries.map(&:parent_id)
+    assert_equal ["A"], Dubhe::Reader.new(sources: [source], store: @store).search("words").map(&:title)
+    path = File.join(source.root, "a.md")
+    assert_equal [File.realpath(path)] * 2, [source.resolve(path), source.resolve("file://#{path}")]
+    File.write(File.join(source.root, "new.md"), "# New")
+    assert_equal ["A", "B"], source.entries.map(&:title)
+  end
+
+  def test_search_finds_entries_whose_body_is_not_stored
+    source = feeds("")
+    @store.save_entry(entry(source_id: source.id, title: "Ruby news"))
+    assert_equal [1, 0], ["ruby", "missing"].map { |query| Dubhe::Reader.new(sources: [source], store: @store).search(query).length }
+  end
+
+  def test_renderer_keeps_spaces_between_words_and_drops_those_beside_blocks
+    assert_equal "x\n\na b c", render("<div><p>x</p><p><b>a</b> <i>b</i> c</p></div>")
+    assert_equal "x\na b c", render("<div><p>x</p><b>a</b> <i>b</i> c</div>")
+    assert_equal "x\nb", render("<div><p>x</p> b</div>")
+    assert_equal "1. a", render("<ol><li>a</li></ol>")
+    assert_equal "| a |", render("<table><tr><script>x</script><td>a</td></tr></table>")
+  end
+
+  def test_fetch_accepts_a_body_of_exactly_the_limit_and_gives_up_on_a_silent_server
+    url = serve { |client| client.gets; client.write("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n12345") }
+    assert_equal "12345", Dubhe::Fetch::Client.new(max_bytes: 5).get(url).body
+    @thread.join
+    url = serve { |client| client.read }
+    assert_raises(Dubhe::Error) { Dubhe::Fetch::Client.new(read_timeout: 0.1).get(url) }
+  end
+
+  def test_mail_limits_the_total_size_of_embedded_images
+    source = mail("Content-Type: multipart/related; boundary=b\n\n--b\nContent-Type: text/html\n\n" \
+      "<img src='cid:a'><img src='cid:a'>\n--b\nContent-Type: image/png\nContent-ID: <a>\n\n#{"x" * (17 << 20)}\n--b--\n")
+    html = source.fetch_body(source.refresh.first).content
+
+    assert_equal [1, 1], [html.scan("data:image/png").length, html.scan("cid:a").length]
   end
 end

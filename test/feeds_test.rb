@@ -91,7 +91,7 @@ class FeedsTest < Minitest::Test
     entries = source.refresh
     ids = source.subscriptions.map(&:id)
     assert_equal [ids[0], ids[2], ids[3]], entries.map { |entry| entry.id[/\A[^:]+/] }
-    assert_equal [ids[1]], source.last_errors.keys
+    assert_equal({ids[1] => "gone"}, source.last_errors.transform_values(&:message))
     assert_equal ["a.test/1", "https://b.test/gone", "a.test/2", "c.test/1"], source.subscriptions.map(&:title)
     assert_equal [0, 1, 0, 0], source.subscriptions.map(&:failures)
     fetcher = source.instance_variable_get(:@fetcher)
@@ -201,7 +201,7 @@ class FeedsTest < Minitest::Test
     source = feeds({"https://a.test/feed" => feed("A", "one" => NEW).sub("</item>", link), "https://a.test/one" => page, "https://a.test/empty" => "<p>Hi</p>"})
     source.subscribe("https://a.test/feed")
     entry = source.refresh.first
-    source.fetch_article(entry)
+    assert_includes source.fetch_article(entry).content, "The whole article."
     source.instance_variable_get(:@fetcher).then { |site| site.define_singleton_method(:get) { |url, **| super(url) } }
     source.refresh(force: true)
 
@@ -209,7 +209,7 @@ class FeedsTest < Minitest::Test
       body = current.fetch_body(entry)
       assert_includes body.content, "The whole article."
       refute_match(/Menu|onclick| src=/, body.content)
-      assert_equal ["https://a.test/one", 1, ["https://a.test/a.mp3"]], [body.base_url, body.headers["blocked_count"], body.attachments.map(&:url)]
+      assert_equal ["https://a.test/one", {"blocked_count" => 1, "article" => true}, ["https://a.test/a.mp3"]], [body.base_url, body.headers, body.attachments.map(&:url)]
     end
     assert_raises(Dubhe::Error) { source.fetch_article(entry.with(url: "https://a.test/empty")) }
     assert_raises(Dubhe::Error) { source.fetch_article(entry.with(url: nil)) }
@@ -239,5 +239,107 @@ class FeedsTest < Minitest::Test
     source.subscribe("https://a.test/feed")
     source.refresh
     assert_equal %w[new old other], source.entries.map(&:title).sort
+  end
+
+  # Answers every request with the same response.
+  def answer(body = "", status: 200, headers: {}, uri: nil)
+    fetcher = Object.new
+    fetcher.define_singleton_method(:get) { |url, headers: nil| FakeFetcher::Response.new(status: status, headers: response_headers, body: body, uri: uri || url) }
+    fetcher.define_singleton_method(:response_headers) { headers }
+    fetcher
+  end
+
+  def source_of(fetcher, subscriptions = [{url: "https://a.test/feed"}], now: NEW, **options)
+    Dubhe::Sources::Feeds.new(subscriptions: subscriptions, store: @store, fetcher: fetcher, clock: -> { now }, **options)
+  end
+
+  def test_two_servers_are_asked_at_once
+    urls = %w[https://a.test/1 https://b.test/1]
+    fetcher = Meeting.new(urls.to_h { |url| [url, feed("A", "entry" => NEW)] }, 2)
+    source_of(fetcher, urls.map { |url| {url: url} }, concurrency: 2).refresh
+    refute fetcher.instance_variable_get(:@late)
+  end
+
+  def test_subscriptions_keep_their_details
+    details = {url: "https://a.test/feed", title: "A", site_url: "https://a.test/", group: "G", etag: "v1", last_modified: "today",
+      interval: 60, next_refresh_at: NEW + 0.5, failures: 2}
+    source = source_of(answer, [details, details.transform_keys(&:to_s), {url: "https://b.test/feed"}], interval: 90)
+    assert_equal [details, details], source.subscriptions.first(2).map { |value| value.to_h.except(:id) }
+    assert_equal [90, nil, 0], source.subscriptions.last.to_h.values_at(:interval, :next_refresh_at, :failures)
+    assert_equal source.subscriptions, source_of(answer, source.subscriptions).subscriptions
+  end
+
+  def test_refresh_asks_only_feeds_that_are_due
+    subscriptions = [{url: "https://a.test/feed", next_refresh_at: NEW}, {url: "https://b.test/feed", next_refresh_at: NEW + 1}]
+    source = source_of(answer(feed("A", "one" => NEW)), subscriptions)
+    assert_equal 1, source.refresh.length
+    assert_equal [NEW + 3600, NEW + 1], source.subscriptions.map(&:next_refresh_at)
+    assert_equal source.subscriptions.map(&:next_refresh_at), feeds({}).subscriptions.map(&:next_refresh_at)
+  end
+
+  def test_refresh_waits_longer_after_each_failure
+    {0 => 300, 1 => 900, 2 => 2700, 9 => 21_600}.each do |failures, delay|
+      source = source_of(answer(status: 500), [{url: "https://a.test/feed", failures: failures}])
+      source.refresh
+      assert_equal [NEW + delay, failures + 1], source.subscriptions.first.to_h.values_at(:next_refresh_at, :failures)
+    end
+    fetcher = answer(status: 500)
+    source = source_of(fetcher)
+    source.refresh
+    fetcher.define_singleton_method(:get) { |url, **| FakeFetcher::Response.new(status: 304, headers: {}, body: "", uri: url) }
+    source.refresh(force: true)
+    assert_empty source.last_errors
+    assert_equal [NEW + 3600, 0], source.subscriptions.first.to_h.values_at(:next_refresh_at, :failures)
+  end
+
+  def test_only_successful_answers_are_read
+    {200 => 1, 299 => 1, 100 => 0, 300 => 0}.each do |status, count|
+      assert_equal count, source_of(answer(feed("A", "one" => NEW), status: status)).refresh.length, status
+    end
+  end
+
+  def test_changes_are_kept_and_reported
+    source, a, b = two_feeds
+    assert_equal "Mine", source.update(a.id, title: "Mine").title
+    assert_equal %w[Mine B], feeds({}).subscriptions.map(&:title)
+    assert_equal [true, false], [source.remove(b.id), source.remove(b.id)]
+    assert_equal %w[Mine], feeds({}).subscriptions.map(&:title)
+    assert_equal %w[new], source.entries(filter: ->(entry) { entry.title == "new" }).map(&:title)
+    reader = Dubhe::Reader.new(sources: [source], store: @store)
+    assert_equal "body of new", reader.open(source.entries.find { |entry| entry.title == "new" }).content
+  end
+
+  def test_prune_keeps_entries_that_are_new_or_undated
+    published = "<rss><channel><title>A</title>#{{"old" => OLD, "border" => NEW}.map { |name, date| "<item><guid>#{name}</guid><title>#{name}</title><pubDate>#{date.rfc2822}</pubDate></item>" }.join}" \
+      "<item><guid>undated</guid><title>undated</title></item></channel></rss>"
+    source = source_of(answer(published))
+    source.refresh
+    assert_equal ["old"], source.prune(before: NEW, unread: true).map(&:title)
+  end
+
+  def test_addresses_start_from_where_a_redirect_led
+    moved = {uri: "https://b.test/dir/page"}
+    source = source_of(answer("<rss><channel><title>A</title><item><guid>1</guid><link>one</link></item></channel></rss>", **moved))
+    assert_equal ["https://b.test/dir/one"], source.refresh.map(&:url)
+
+    entry = source.entries.first
+    article = "<article><p>#{"The whole article. " * 9}<a href='more'>more</a></p></article>"
+    body = source_of(answer(article, **moved)).fetch_article(entry)
+    assert_equal "https://b.test/dir/page", body.base_url
+    assert_includes body.content, "https://b.test/dir/more"
+    error = assert_raises(Dubhe::Error) { source_of(answer(article, headers: {"content-type" => "application/pdf"})).fetch_article(entry) }
+    assert_includes error.message, "application/pdf"
+
+    site = Site.new({"https://b.test/dir/feed" => feed("B", "one" => NEW)})
+    site.define_singleton_method(:get) do |url, **options|
+      url == "https://a.test" ? FakeFetcher::Response.new(status: 200, headers: {}, body: "<link rel=alternate type=application/rss+xml href=feed>", uri: "https://b.test/dir/page") : super(url, **options)
+    end
+    assert_equal "https://b.test/dir/feed", source_of(site, []).subscribe("a.test").url
+  end
+
+  def test_discovery_takes_only_alternate_links_to_feeds
+    html = '<link rel="stylesheet" type="application/rss+xml" href="/style"><link rel="alternate" type="text/html" href="/fr">' \
+      '<link rel="alternate" type="application/rss+xml"><link rel="alternate" type="application/rss+xml" href="">'
+    assert_empty Dubhe::Sources::Feeds.discover(html, base_url: "https://a.test/")
   end
 end
